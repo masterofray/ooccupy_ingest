@@ -12,7 +12,6 @@ __pycache__/
 node_modules/
 dist/
 artifacts/*
-!artifacts/.gitkeep
 
 # Contains personal candidate information; never commit this local file.
 config/candidate_profile.yaml

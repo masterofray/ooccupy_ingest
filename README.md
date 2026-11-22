@@ -9,44 +9,8 @@ It is deliberately more than a scraper. The Python worker discovers, quality-sco
 > **Deployment scope:** the current candidate domain is a single private profile (`candidate_profile.id = 1`) protected by one `APPLIER_API_KEY`. It is suitable as a single-candidate personal system. It is **not** a multi-tenant SaaS implementation. Add tenant IDs, ownership constraints/RLS, per-user credentials, and per-tenant rate limiting before serving multiple candidates.
 
 ## 1. System architecture
+![system architecture](./assets/neonflow.webp)
 
-```text
-┌──────────────────────────── GitHub Actions / Local Runner ────────────────────────────┐
-│ Python 3.12 + uv                                                                      │
-│                                                                                        │
-│  Official RSS / JSON APIs ──┐   ┌─ source adapters + bounded async HTTP ─┐             │
-│                              ├──▶│ normalize / enrich / source telemetry │──┐          │
-│  Selenium (browser-only) ────┘   └─ only if no API/RSS source-group match ┘  │          │
-│                                                                  ▼                      │
-│                                           local URL + 7-day role dedup                  │
-│                                           applied-history suppression                   │
-│                                           candidate-aware local digest                  │
-│                                                                  │                      │
-└──────────────────────────────────────────────────────────────────┼──────────────────────┘
-                                                                   │ HTTPS + idempotency key
-                                                                   ▼
-┌────────────────────────────── Neon Function (Node 24) ─────────────────────────────────┐
-│                                                                                         │
-│  Ingestion API                    Private Applier Assistant API                         │
-│  Bearer INGEST_API_KEY             X-Applier-Key                                        │
-│  ├─ Zod validation                 ├─ profile + resume bootstrap                         │
-│  ├─ serializable batch ingest      ├─ explainable scoring + optional AI rerank            │
-│  ├─ duplicate suppression         ├─ persisted digest + Telegram notification            │
-│  ├─ source circuit breaker        ├─ saved jobs + application lifecycle                  │
-│  ├─ retention cleanup             ├─ tailored documents + application Q&A               │
-│  └─ audit / idempotency            └─ reviewed form suggestions (never auto-submit)      │
-│                                                                                         │
-└────────────────────────────────────────────┬────────────────────────────────────────────┘
-                                             │ @neondatabase/serverless
-                                             ▼
-┌────────────────────────────────── Neon PostgreSQL ─────────────────────────────────────┐
-│ jobs · job_observations · ingestion_runs · source_health · dead_letters                 │
-│ candidate_profile · candidate_resumes · profile_facts · job_match_assessments           │
-│ digest_runs · digest_items · saved_jobs · applied_jobs · application_events             │
-│ tailored_documents · job_qa · autofill_sessions · interviews · reminders · comparisons   │
-│ source_quality_runs · job_identity_candidates · AI/notification/provider telemetry       │
-└─────────────────────────────────────────────────────────────────────────────────────────┘
-```
 
 The Python worker never connects directly to PostgreSQL. It only communicates with the Neon Function over HTTPS. The Neon Function is the authority for final deduplication and database writes. The Python worker's pre-flight lookup is an optimization, not a correctness boundary.
 
