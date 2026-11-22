@@ -1,0 +1,103 @@
+# Employer-direct ATS examples. Copy an item into config/sources.yaml and replace the tenant values.
+# These are per-employer connectors, not global crawlers. Check each employer's public career-page policy.
+sources:
+  - name: example-acme-greenhouse
+    type: json
+    adapter: greenhouse
+    url: https://boards-api.greenhouse.io/v1/boards/REPLACE_WITH_BOARD_TOKEN/jobs
+    params: {content: true}
+    company_name: Acme Corporation
+    enabled: false
+    poll_interval_sec: 3600
+    rate_limit_sec: 2
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Acme Corporation careers
+    attribution_url: https://boards.greenhouse.io/REPLACE_WITH_BOARD_TOKEN
+    attribution_required: true
+    policy_url: https://docs.greenhouse.io/job-board.html
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+
+  - name: example-acme-lever
+    type: json
+    adapter: lever
+    url: https://api.lever.co/v0/postings/REPLACE_WITH_SITE?mode=json
+    company_name: Acme Corporation
+    enabled: false
+    poll_interval_sec: 3600
+    rate_limit_sec: 2
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Acme Corporation careers
+    attribution_url: https://jobs.lever.co/REPLACE_WITH_SITE
+    attribution_required: true
+    policy_url: https://github.com/lever/postings-api
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+
+  - name: example-acme-ashby
+    type: json
+    adapter: ashby
+    url: https://api.ashbyhq.com/posting-api/job-board/REPLACE_WITH_JOB_BOARD_NAME?includeCompensation=true
+    company_name: Acme Corporation
+    enabled: false
+    poll_interval_sec: 3600
+    rate_limit_sec: 2
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Acme Corporation careers
+    attribution_url: https://jobs.ashbyhq.com/REPLACE_WITH_JOB_BOARD_NAME
+    attribution_required: true
+    policy_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+
+  - name: example-acme-recruitee
+    type: json
+    adapter: recruitee
+    url: https://REPLACE_WITH_COMPANY_SLUG.recruitee.com/api/offers/
+    company_name: Acme Corporation
+    enabled: false
+    poll_interval_sec: 3600
+    rate_limit_sec: 2
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Acme Corporation careers
+    attribution_url: https://REPLACE_WITH_COMPANY_SLUG.recruitee.com
+    attribution_required: true
+    policy_url: https://docs.recruitee.com/reference/offers
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+
+  - name: example-acme-teamtailor
+    type: json
+    adapter: teamtailor
+    url: https://api.teamtailor.com/v1/jobs
+    headers:
+      Accept: application/vnd.api+json
+      X-Api-Version: '20240404'
+    auth:
+      kind: header
+      env: ACME_TEAMTAILOR_API_KEY
+      header: Authorization
+      prefix: 'Token token='
+    requires_env: ACME_TEAMTAILOR_API_KEY
+    response_path: data
+    company_name: Acme Corporation
+    enabled: false
+    poll_interval_sec: 3600
+    rate_limit_sec: 2
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Acme Corporation careers
+    attribution_url: https://REPLACE_WITH_COMPANY.teamtailor.com/jobs
+    attribution_required: true
+    policy_url: https://docs.teamtailor.com/
+    policy_status: review_required
+    usage_scope: employer_public_postings
+    redistribution_allowed: false

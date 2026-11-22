@@ -1,0 +1,996 @@
+# yaml-language-server: $schema=./sources.schema.json
+# OOccupy source catalog. This is a declarative connector registry, not a blanket
+# declaration that every provider permits redistribution. policy_status gates runs.
+# Only verified official endpoints with reviewed personal-digest use are enabled.
+# See docs/SOURCE_CATALOG.md before changing a policy gate or enabling a connector.
+
+version: 2
+collection_profile: personal_job_digest
+scheduler_timezone: UTC
+
+sources:
+  # ---------------------------------------------------------------------------
+  # Remote-first feeds and official job-board APIs
+  # ---------------------------------------------------------------------------
+  - name: remoteok
+    type: json
+    source_group: remoteok
+    adapter: remoteok
+    url: https://remoteok.com/api
+    enabled: true
+    rate_limit_sec: 1.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 24
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Remote OK
+    attribution_url: https://remoteok.com
+    attribution_required: true
+    policy_url: https://remoteok.com/faq
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: remotive
+    type: json
+    source_group: remotive
+    adapter: remotive
+    url: https://remotive.com/api/remote-jobs
+    params:
+      limit: 100
+    enabled: true
+    rate_limit_sec: 1.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 4
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Remotive
+    attribution_url: https://remotive.com
+    attribution_required: true
+    policy_url: https://remotive.com/remote-jobs/api
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: himalayas
+    type: json
+    source_group: himalayas
+    adapter: himalayas
+    url: https://himalayas.app/jobs/api
+    params:
+      limit: 20
+    pagination:
+      mode: cursor
+      cursor_param: cursor
+      next_cursor_path: nextCursor
+      page_size_param: limit
+      page_size: 20
+      max_pages: 5
+    enabled: true
+    rate_limit_sec: 1.0
+    poll_interval_sec: 86400
+    max_requests_per_day: 5
+    category: remote_job_board
+    remote_scope: worldwide_and_country_restricted
+    attribution_name: Himalayas
+    attribution_url: https://himalayas.app
+    attribution_required: true
+    policy_url: https://himalayas.app/api
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: weworkremotely-all
+    type: rss
+    source_group: weworkremotely
+    url: https://weworkremotely.com/remote-jobs.rss
+    enabled: true
+    rate_limit_sec: 1.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 24
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: We Work Remotely
+    attribution_url: https://weworkremotely.com
+    attribution_required: true
+    policy_url: https://weworkremotely.com/remote-job-rss-feed
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: jobicy-api
+    type: json
+    source_group: jobicy
+    adapter: jobicy
+    url: https://jobicy.com/api/jobs
+    params:
+      count: 100
+    pagination:
+      mode: cursor
+      cursor_param: cursor
+      next_cursor_path: nextCursor
+      page_size_param: count
+      page_size: 100
+      max_pages: 4
+    enabled: true
+    rate_limit_sec: 1.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 24
+    category: remote_job_board
+    remote_scope: geo_filtered_remote
+    attribution_name: Jobicy
+    attribution_url: https://jobicy.com
+    attribution_required: true
+    policy_url: https://github.com/Jobicy/remote-jobs-api
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: jobicy-rss
+    type: rss
+    source_group: jobicy
+    url: https://jobicy.com/jobs/feed
+    enabled: false
+    rate_limit_sec: 1.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 24
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Jobicy
+    attribution_url: https://jobicy.com
+    attribution_required: true
+    policy_url: https://github.com/Jobicy/remote-jobs-api
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: API connector is preferred; enable RSS only if API is unavailable.
+
+  - name: arbeitnow
+    type: json
+    source_group: arbeitnow
+    adapter: arbeitnow
+    url: https://www.arbeitnow.com/api/job-board-api
+    params:
+      size: 100
+    response_path: data
+    pagination:
+      mode: page
+      page_param: page
+      start_page: 1
+      page_size: 100
+      max_pages: 3
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 24
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    attribution_name: Arbeitnow
+    attribution_url: https://www.arbeitnow.com
+    attribution_required: true
+    policy_url: https://www.arbeitnow.com/api
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Endpoint is listed in community integrations; verify provider terms and response schema before enabling.
+
+  - name: workingnomads
+    type: json
+    source_group: workingnomads
+    adapter: workingnomads
+    url: https://www.workingnomads.com/api/exposed_jobs/
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 4
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Working Nomads
+    attribution_url: https://www.workingnomads.com
+    attribution_required: true
+    policy_url: https://www.workingnomads.com
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Public endpoint is used by community clients, but no current official developer contract was verified.
+
+  - name: nodesk
+    type: rss
+    source_group: nodesk
+    url: https://nodesk.co/remote-jobs/rss/
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 4
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: NoDesk
+    attribution_url: https://nodesk.co
+    attribution_required: true
+    policy_url: https://nodesk.co
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verify the current official feed URL and terms; user-provided endpoint did not match the older configured index.xml path.
+
+  - name: remoteco
+    type: rss
+    source_group: remoteco
+    url: https://remote.co/remote-jobs/rss/
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Remote.co
+    attribution_url: https://remote.co
+    attribution_required: true
+    policy_url: https://remote.co/tos
+    policy_status: blocked
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Current terms prohibit aggregating, copying, or duplicating site content without express written consent.
+
+  - name: remotejobslibrary
+    type: rss
+    source_group: remotejobslibrary
+    url: https://www.remotejobslibrary.com/rss
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: remote_job_directory
+    remote_scope: remote_first
+    attribution_name: Remote Jobs Library
+    attribution_url: https://www.remotejobslibrary.com
+    attribution_required: true
+    policy_url: https://www.remotejobslibrary.com
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verify feed availability, attribution, and content-use terms.
+
+  - name: remoteyeah
+    type: rss
+    source_group: remoteyeah
+    url: https://remoteyeah.com/rss.xml
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 4
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: RemoteYeah
+    attribution_url: https://remoteyeah.com
+    attribution_required: true
+    policy_url: https://remoteyeah.com/rss-feeds
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Official RSS path verified; data reuse and attribution terms still need explicit review.
+
+  - name: remoteonly
+    type: rss
+    source_group: remoteonly
+    url: https://remoteonly.io/rss
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: RemoteOnly
+    attribution_url: https://remoteonly.io
+    attribution_required: true
+    policy_url: https://remoteonly.io
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verify official feed endpoint and terms before polling.
+
+  - name: seoulstart
+    type: rss
+    source_group: seoulstart
+    url: https://seoulstart.com/jobs/remote/rss
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: regional_job_board
+    remote_scope: asia_remote
+    country_codes: [KR, JP, SG, ID]
+    attribution_name: SeoulStart
+    attribution_url: https://seoulstart.com
+    attribution_required: true
+    policy_url: https://seoulstart.com
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verify official feed availability and data-use terms.
+
+  - name: hn-who-is-hiring
+    type: json
+    source_group: hackernews
+    adapter: algolia_hn
+    url: https://hn.algolia.com/api/v1/search_by_date
+    params:
+      query: 'Who is hiring'
+      tags: comment
+      hitsPerPage: 100
+    pagination:
+      mode: page
+      page_param: page
+      start_page: 0
+      page_size: 100
+      max_pages: 3
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 86400
+    max_requests_per_day: 3
+    category: community_hiring_thread
+    remote_scope: mixed_remote_onsite
+    attribution_name: Hacker News
+    attribution_url: https://news.ycombinator.com
+    attribution_required: true
+    policy_url: https://hn.algolia.com/api
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: API is official Algolia-powered search, but the custom comment-to-job parser is heuristic and needs a quality review before enabling.
+
+  - name: aidevjobs
+    type: rss
+    source_group: aidevjobs
+    url: https://aidevjobs.io/rss
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: niche_ai_job_board
+    remote_scope: unknown
+    attribution_name: AI Dev Jobs
+    attribution_url: https://aidevjobs.io
+    attribution_required: true
+    policy_url: https://aidevjobs.io
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: User reports REST/RSS/MCP access; verify exact feed and API contract before enabling.
+
+  # ---------------------------------------------------------------------------
+  # International aggregators requiring keys, contracts, or regional setup
+  # ---------------------------------------------------------------------------
+  - name: adzuna
+    type: json
+    source_group: adzuna
+    adapter: adzuna
+    url: https://api.adzuna.com/v1/api/jobs/gb/search/1
+    params:
+      app_id: ${ADZUNA_APP_ID}
+      results_per_page: 50
+      what: data scientist OR machine learning OR data engineer
+      where: remote
+    requires_env: ADZUNA_APP_ID
+    auth:
+      kind: query
+      env: ADZUNA_APP_KEY
+      query_param: app_key
+    enabled: false
+    rate_limit_sec: 3.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 250
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    country_codes: [GB]
+    attribution_name: Adzuna
+    attribution_url: https://www.adzuna.com
+    attribution_required: true
+    policy_url: https://developer.adzuna.com/overview
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: API credentials and current attribution/license terms must be confirmed; country-specific URL needs configuring.
+
+  - name: jooble
+    type: json
+    source_group: jooble
+    adapter: jooble
+    url: https://jooble.org/api/disabled-key-placeholder
+    url_env: JOOBLE_API_URL
+    requires_env: JOOBLE_API_URL
+    method: POST
+    body:
+      keywords: data scientist machine learning data engineer
+      location: Indonesia
+      page: 1
+      ResultOnPage: 50
+    enabled: false
+    rate_limit_sec: 3.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 100
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    attribution_name: Jooble
+    attribution_url: https://jooble.org
+    attribution_required: true
+    policy_url: https://jooblehelpcenter.freshdesk.com/en/support/solutions/articles/60001448238-rest-api-documentation
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: API key is embedded in the regional endpoint URL; define JOOBLE_API_URL per country and confirm the applicable regional license.
+
+  - name: careerjet
+    type: json
+    source_group: careerjet
+    adapter: careerjet
+    url: https://search.api.careerjet.net/v4/query
+    params:
+      locale_code: en_ID
+      keywords: data scientist machine learning data engineer
+      page_size: 50
+      sort: date
+      user_agent: OOccupyDataEngine/2.2
+      user_ip: ${CAREERJET_USER_IP}
+    requires_env_all: [CAREERJET_USER_IP]
+    auth:
+      kind: basic_key
+      env: CAREERJET_API_KEY
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 4
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    country_codes: [ID]
+    attribution_name: Careerjet
+    attribution_url: https://www.careerjet.com
+    attribution_required: true
+    policy_url: https://www.careerjet.com/partners/api
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Requires a publisher account/API key and request fields user_ip/user_agent; confirm attribution and commercial terms.
+
+  - name: findwork
+    type: json
+    source_group: findwork
+    adapter: findwork
+    url: https://findwork.dev/api/jobs/
+    params:
+      search: data scientist
+    auth:
+      kind: header
+      env: FINDWORK_API_KEY
+      header: Authorization
+      prefix: "Bearer "
+    requires_env: FINDWORK_API_KEY
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    attribution_name: Findwork
+    attribution_url: https://findwork.dev
+    attribution_required: true
+    policy_url: https://findwork.dev/developers/
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Confirm current API endpoint, token format, and data-use terms; endpoint is not verified here.
+
+  - name: themuse
+    type: json
+    source_group: themuse
+    adapter: themuse
+    url: https://www.themuse.com/api/public/jobs
+    params:
+      page: 0
+      category: Data Science
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    attribution_name: The Muse
+    attribution_url: https://www.themuse.com
+    attribution_required: true
+    policy_url: https://www.themuse.com/developers/api/v2
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verify API v2 status, current key requirements, and use rights.
+
+  - name: reed
+    type: json
+    source_group: reed
+    adapter: reed
+    url: https://www.reed.co.uk/api/1.0/search
+    auth:
+      kind: basic_key
+      env: REED_API_KEY
+    requires_env: REED_API_KEY
+    params:
+      resultsToTake: 100
+      keywords: data scientist OR machine learning
+      locationName: Remote
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    category: international_aggregator
+    remote_scope: mixed_remote_onsite
+    country_codes: [GB]
+    attribution_name: Reed
+    attribution_url: https://www.reed.co.uk
+    attribution_required: true
+    policy_url: https://www.reed.co.uk/developers
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Requires an API key and terms review; country scope is UK-centric.
+
+  - name: jobspipe
+    type: json
+    source_group: jobspipe
+    adapter: jobspipe
+    url: https://api.jobspipe.dev/v1/jobs/search
+    method: POST
+    auth:
+      kind: bearer
+      env: JOBSPIPE_API_KEY
+    body:
+      job_title_or: [data scientist, machine learning engineer, data engineer]
+      job_country_code_or: [ID, SG, AU, US, GB]
+      posted_at_max_age_days: 7
+      remote: true
+      limit: 50
+    requires_env: JOBSPIPE_API_KEY
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    category: paid_normalized_aggregator
+    remote_scope: filterable_remote
+    attribution_name: JobsPipe
+    attribution_url: https://jobspipe.dev
+    attribution_required: true
+    policy_url: https://docs.jobspipe.dev/
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: API has a key/credit model; not a free public feed. Set a budget and billing alert before enabling.
+
+  - name: eures
+    type: json
+    source_group: eures
+    adapter: eures
+    url: https://ec.europa.eu/eures/eures-searchengine/page/jp-search-results?lang=en
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: public_employment_portal
+    remote_scope: mixed_remote_onsite
+    country_codes: [EU]
+    attribution_name: EURES
+    attribution_url: https://eures.europa.eu
+    attribution_required: true
+    policy_url: https://eures.europa.eu
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: The supplied URL is a search page, not a verified JSON API contract; do not send it to the JSON parser or scrape it as a substitute.
+
+  - name: jobtech-sweden
+    type: json
+    source_group: jobtech-sweden
+    adapter: jobtech
+    url: https://jobsearch.api.jobtechdev.se/search
+    params:
+      q: data scientist
+      limit: 100
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 24
+    category: public_employment_api
+    remote_scope: mixed_remote_onsite
+    country_codes: [SE]
+    attribution_name: JobTech Development
+    attribution_url: https://jobtechdev.se
+    attribution_required: true
+    policy_url: https://jobsearch.api.jobtechdev.se
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verify current endpoint version, required headers, and open-data license before enabling.
+
+  - name: mycareersfuture
+    type: json
+    source_group: mycareersfuture
+    adapter: mycareersfuture
+    url: https://api.mycareersfuture.gov.sg/v2/jobs
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    category: regional_employment_portal
+    remote_scope: asia_remote_and_local
+    country_codes: [SG]
+    attribution_name: MyCareersFuture
+    attribution_url: https://www.mycareersfuture.gov.sg
+    attribution_required: true
+    policy_url: https://www.mycareersfuture.gov.sg
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Endpoint may be a site backend API rather than a documented public developer API; verify permission and current contract.
+
+  - name: nyc-opendata
+    type: json
+    source_group: nyc-opendata
+    adapter: nyc_opendata
+    url: https://data.cityofnewyork.us/resource/kpav-sd4t.json
+    params:
+      '$limit': 1000
+      '$order': posting_date DESC
+    enabled: false
+    rate_limit_sec: 3.0
+    poll_interval_sec: 86400
+    max_requests_per_day: 24
+    category: public_sector_dataset
+    remote_scope: mixed_remote_onsite
+    country_codes: [US]
+    attribution_name: NYC Open Data
+    attribution_url: https://data.cityofnewyork.us/d/kpav-sd4t
+    attribution_required: true
+    policy_url: https://data.cityofnewyork.us/City-Government/Jobs-NYC-Postings/kpav-sd4t
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Verified public dataset but not remote-first; enable only when US public-sector roles are in scope.
+
+  # ---------------------------------------------------------------------------
+  # Employer-direct ATS connectors. These must be instantiated per employer.
+  # Replace the slug/tenant placeholder and set company_name; no global crawl.
+  # ---------------------------------------------------------------------------
+  - name: greenhouse-company-template
+    type: json
+    source_group: greenhouse
+    adapter: greenhouse
+    url: https://boards-api.greenhouse.io/v1/boards/REPLACE_WITH_BOARD_TOKEN/jobs
+    params:
+      content: true
+    company_name: REPLACE_WITH_COMPANY_NAME
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Greenhouse-hosted employer career page
+    attribution_url: https://docs.greenhouse.io/job-board.html
+    attribution_required: true
+    policy_url: https://docs.greenhouse.io/job-board.html
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Template only; duplicate this connector for each target employer and replace board token/company.
+
+  - name: lever-company-template
+    type: json
+    source_group: lever
+    adapter: lever
+    url: https://api.lever.co/v0/postings/REPLACE_WITH_SITE?mode=json
+    company_name: REPLACE_WITH_COMPANY_NAME
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Lever-hosted employer career page
+    attribution_url: https://github.com/lever/postings-api
+    attribution_required: true
+    policy_url: https://github.com/lever/postings-api
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Template only; duplicate and configure one instance per Lever site slug.
+
+  - name: ashby-company-template
+    type: json
+    source_group: ashby
+    adapter: ashby
+    url: https://api.ashbyhq.com/posting-api/job-board/REPLACE_WITH_JOB_BOARD_NAME?includeCompensation=true
+    company_name: REPLACE_WITH_COMPANY_NAME
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Ashby-hosted employer career page
+    attribution_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    attribution_required: true
+    policy_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Template only; duplicate and configure one instance per Ashby job-board name.
+
+  - name: smartrecruiters-company-template
+    type: json
+    source_group: smartrecruiters
+    adapter: smartrecruiters
+    url: https://api.smartrecruiters.com/v1/companies/REPLACE_WITH_COMPANY_IDENTIFIER/postings
+    company_name: REPLACE_WITH_COMPANY_NAME
+    params:
+      limit: 100
+      offset: 0
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: SmartRecruiters-hosted employer career page
+    attribution_url: https://developers.smartrecruiters.com/docs/endpoints
+    attribution_required: true
+    policy_url: https://developers.smartrecruiters.com/docs/posting-api
+    policy_status: review_required
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Public Posting API is documented; confirm employer visibility and access level for each tenant before enabling.
+
+  - name: workable-company-template
+    type: json
+    source_group: workable
+    adapter: workable
+    url: https://apply.workable.com/api/v3/accounts/REPLACE_WITH_COMPANY_SLUG/jobs
+    company_name: REPLACE_WITH_COMPANY_NAME
+    enabled: false
+    rate_limit_sec: 3.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Workable-hosted employer career page
+    attribution_url: https://www.workable.com
+    attribution_required: true
+    policy_url: https://www.workable.com
+    policy_status: review_required
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Endpoint needs current official documentation and tenant-specific validation.
+
+  - name: recruitee-company-template
+    type: json
+    source_group: recruitee
+    adapter: recruitee
+    url: https://REPLACE_WITH_COMPANY_SLUG.recruitee.com/api/offers/
+    company_name: REPLACE_WITH_COMPANY_NAME
+    enabled: false
+    rate_limit_sec: 3.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Recruitee-hosted employer career page
+    attribution_url: https://docs.recruitee.com/reference/offers
+    attribution_required: true
+    policy_url: https://docs.recruitee.com/reference/offers
+    policy_status: verified
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Template only; replace the company subdomain and validate access for the target tenant.
+
+  - name: teamtailor-company-template
+    type: json
+    source_group: teamtailor
+    adapter: teamtailor
+    url: https://api.teamtailor.com/v1/jobs
+    company_name: REPLACE_WITH_COMPANY_NAME
+    headers:
+      Accept: application/vnd.api+json
+      X-Api-Version: '20240404'
+    auth:
+      kind: header
+      env: TEAMTAILOR_API_KEY
+      header: Authorization
+      prefix: "Token token="
+    requires_env: TEAMTAILOR_API_KEY
+    enabled: false
+    rate_limit_sec: 3.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Teamtailor-hosted employer career page
+    attribution_url: https://docs.teamtailor.com
+    attribution_required: true
+    policy_url: https://docs.teamtailor.com
+    policy_status: review_required
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Public-read scope still requires a tenant API key; ensure the token has read-only public job scope.
+
+  - name: workday-company-template
+    type: json
+    source_group: workday
+    adapter: workday
+    url: https://REPLACE_TENANT.wd1.myworkdayjobs.com/wday/cxs/REPLACE_TENANT/REPLACE_SITE/jobs
+    company_name: REPLACE_WITH_COMPANY_NAME
+    method: POST
+    headers:
+      Content-Type: application/json
+    body:
+      appliedFacets: {}
+      limit: 50
+      offset: 0
+      searchText: data scientist
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 3600
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_name: Workday-hosted employer career page
+    attribution_url: https://www.workday.com
+    attribution_required: true
+    policy_url: https://www.workday.com
+    policy_status: review_required
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    disabled_reason: Tenant CXS endpoints and payloads are site-specific; validate each tenant and terms. No browser bypass fallback.
+
+  # ---------------------------------------------------------------------------
+  # Legacy sources preserved from the prior repository; all require re-review.
+  # ---------------------------------------------------------------------------
+  - name: 4dayweek-legacy
+    type: json
+    source_group: 4dayweek
+    adapter: 4dayweek
+    url: https://4dayweek.io/api/v2/jobs?limit=50
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: 4 Day Week
+    attribution_url: https://4dayweek.io
+    attribution_required: true
+    policy_url: https://4dayweek.io
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Preserved from prior code but API contract and terms require current verification.
+
+  - name: authenticjobs-legacy
+    type: json
+    source_group: authenticjobs
+    adapter: authenticjobs
+    url: https://authenticjobs.com/api/posts/recent/
+    params:
+      perpage: 50
+    requires_env: AUTHENTICJOBS_API_KEY
+    auth:
+      kind: query
+      env: AUTHENTICJOBS_API_KEY
+      query_param: api_key
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: design_and_tech_job_board
+    remote_scope: mixed_remote_onsite
+    attribution_name: Authentic Jobs
+    attribution_url: https://authenticjobs.com
+    attribution_required: true
+    policy_url: https://authenticjobs.com
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: API key and current terms must be confirmed; old source registration was incomplete.
+
+  - name: jobspresso-legacy
+    type: rss
+    source_group: jobspresso
+    url: https://jobspresso.co/?feed=job_feed
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Jobspresso
+    attribution_url: https://jobspresso.co
+    attribution_required: true
+    policy_url: https://jobspresso.co
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Preserved from prior code; verify RSS availability and reuse terms.
+
+  # Existing WWR category feeds retained but disabled to avoid duplicate polling.
+  - name: weworkremotely-programming-legacy
+    type: rss
+    source_group: weworkremotely
+    url: https://weworkremotely.com/categories/remote-programming-jobs.rss
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: We Work Remotely
+    attribution_url: https://weworkremotely.com
+    attribution_required: true
+    policy_url: https://weworkremotely.com/remote-job-rss-feed
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: weworkremotely-devops-legacy
+    type: rss
+    source_group: weworkremotely
+    url: https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: We Work Remotely
+    attribution_url: https://weworkremotely.com
+    attribution_required: true
+    policy_url: https://weworkremotely.com/remote-job-rss-feed
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: weworkremotely-data-legacy
+    type: rss
+    source_group: weworkremotely
+    url: https://weworkremotely.com/categories/remote-data-jobs.rss
+    enabled: false
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: We Work Remotely
+    attribution_url: https://weworkremotely.com
+    attribution_required: true
+    policy_url: https://weworkremotely.com/remote-job-rss-feed
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: himalayas-rss-legacy
+    type: rss
+    source_group: himalayas
+    url: https://himalayas.app/jobs/rss
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 86400
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: Himalayas
+    attribution_url: https://himalayas.app
+    attribution_required: true
+    policy_url: https://himalayas.app/api
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+  - name: nodesk-legacy
+    type: rss
+    source_group: nodesk
+    url: https://nodesk.co/remote-jobs/index.xml
+    enabled: false
+    rate_limit_sec: 10.0
+    poll_interval_sec: 86400
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: NoDesk
+    attribution_url: https://nodesk.co
+    attribution_required: true
+    policy_url: https://nodesk.co
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+
+# Taxonomy used by the deterministic digester. Add terms here rather than changing
+# adapter code when adding skill families.
+tag_keywords:
+  python: [python, pandas, numpy, scikit-learn, pytorch]
+  machine-learning: [machine learning, ml, xgboost, lightgbm, tensorflow, pytorch]
+  data-science: [data scientist, data science, experimentation, statistics]
+  data-engineering: [data engineer, airflow, spark, kafka, dbt, data pipeline, postgresql]
+  analytics: [analytics, sql, looker, tableau, power bi, metabase]
+  llm: [llm, large language model, rag, langchain, vector database, embeddings]
+  cloud: [aws, gcp, azure, cloud, kubernetes, terraform]
+  backend: [backend, api, microservices, node.js, golang, rust]
+  frontend: [frontend, react, typescript, javascript, next.js]
+  computer-vision: [computer vision, opencv, yolo, image segmentation, object detection]
+  mlops: [mlops, model deployment, model monitoring, mlflow, kubeflow, vertex ai]

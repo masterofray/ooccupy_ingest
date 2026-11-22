@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/ooccupy/sources.schema.json",
+  "title": "OOccupy source registry",
+  "description": "Declarative job source connectors. Provider-specific extension keys are permitted so new adapters can be configured without changing the registry model.",
+  "type": "object",
+  "required": [
+    "version",
+    "sources"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "collection_profile": {
+      "type": "string"
+    },
+    "scheduler_timezone": {
+      "type": "string"
+    },
+    "tag_keywords": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9._-]*$"
+          },
+          "type": {
+            "enum": [
+              "rss",
+              "json",
+              "selenium"
+            ]
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://"
+          },
+          "url_env": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "rate_limit_sec": {
+            "type": "number",
+            "minimum": 0
+          },
+          "poll_interval_sec": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_requests_per_day": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "method": {
+            "enum": [
+              "GET",
+              "POST"
+            ]
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          },
+          "params": {
+            "type": "object"
+          },
+          "body": {
+            "type": "object"
+          },
+          "auth": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "bearer",
+                  "header",
+                  "basic_key",
+                  "query"
+                ]
+              },
+              "env": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              },
+              "prefix": {
+                "type": "string"
+              },
+              "query_param": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          },
+          "requires_env": {
+            "type": "string"
+          },
+          "response_path": {
+            "type": "string"
+          },
+          "field_map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "pagination": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "enum": [
+                  "none",
+                  "page",
+                  "offset",
+                  "cursor"
+                ]
+              },
+              "max_pages": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "page_size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "page_size_param": {
+                "type": "string"
+              },
+              "page_param": {
+                "type": "string"
+              },
+              "cursor_param": {
+                "type": "string"
+              },
+              "next_cursor_path": {
+                "type": "string"
+              },
+              "resume_cursor": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          },
+          "item_selector": {
+            "type": "string"
+          },
+          "title_selector": {
+            "type": "string"
+          },
+          "company_selector": {
+            "type": "string"
+          },
+          "link_selector": {
+            "type": "string"
+          },
+          "desc_selector": {
+            "type": "string"
+          },
+          "company_name": {
+            "type": "string"
+          },
+          "detail_page": {
+            "type": "boolean"
+          },
+          "wait_timeout_sec": {
+            "type": "number",
+            "minimum": 1
+          },
+          "category": {
+            "type": "string"
+          },
+          "remote_scope": {
+            "type": "string"
+          },
+          "country_codes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 3
+            }
+          },
+          "attribution_name": {
+            "type": "string"
+          },
+          "attribution_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "attribution_required": {
+            "type": "boolean"
+          },
+          "policy_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "policy_status": {
+            "enum": [
+              "verified",
+              "review_required",
+              "blocked",
+              "unknown"
+            ]
+          },
+          "usage_scope": {
+            "type": "string"
+          },
+          "redistribution_allowed": {
+            "type": "boolean"
+          },
+          "disabled_reason": {
+            "type": "string"
+          },
+          "requires_env_all": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "source_group": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": false
+}
