@@ -1,0 +1,88 @@
+name: Job ingestion pipeline
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Scrape and digest only; do not call Neon"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: job-ingest-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      RUN_TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      LOG_LEVEL: INFO
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install Chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+          install-dependencies: true
+
+      - name: Install matching ChromeDriver
+        uses: nanasess/setup-chromedriver@v2
+
+      - name: Resolve Python lockfile
+        run: uv lock
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Run scraping and ingestion pipeline
+        env:
+          NEON_INGEST_URL: ${{ secrets.NEON_INGEST_URL }}
+          INGEST_API_KEY: ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY: ${{ secrets.APPLIER_API_KEY }}
+          AUTHENTICJOBS_API_KEY: ${{ secrets.AUTHENTICJOBS_API_KEY }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_URL: ${{ secrets.JOOBLE_API_URL }}
+          CAREERJET_API_KEY: ${{ secrets.CAREERJET_API_KEY }}
+          CAREERJET_USER_IP: ${{ vars.CAREERJET_USER_IP }}
+          FINDWORK_API_KEY: ${{ secrets.FINDWORK_API_KEY }}
+          REED_API_KEY: ${{ secrets.REED_API_KEY }}
+          JOBSPIPE_API_KEY: ${{ secrets.JOBSPIPE_API_KEY }}
+          TEAMTAILOR_API_KEY: ${{ secrets.TEAMTAILOR_API_KEY }}
+        shell: bash
+        run: |
+          if [[ "$DRY_RUN" == "true" ]]; then
+            uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER"
+          else
+            uv run python -m ooccupy_engine.pipeline --trigger "$RUN_TRIGGER"
+          fi
+
+      - name: Upload debug and dry-run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ooccupy-data-engine-artifacts-${{ github.run_id }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 7
