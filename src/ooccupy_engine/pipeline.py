@@ -52,12 +52,12 @@ def select_pollable_sources(
     current = now or datetime.now(UTC)
     current = current.astimezone(UTC)
     today_utc = current.date().isoformat()
-    skipped: dict[str, list[str]] = {"circuit": [], "poll_interval": [], "daily_quota": []}
-    active: list[SourceConfig] = []
+    skipped: dict[str, list[str]] = {"circuit": list(), "poll_interval": list(), "daily_quota": list()}
+    active: list[SourceConfig] = list()
     for source in sources:
         if not source.request_ready:
             continue
-        state = source_health.get(source.name, {})
+        state = source_health.get(source.name, dict())
         circuit_until = _as_utc_timestamp(state.get("circuit_open_until"))
         if circuit_until and circuit_until > current:
             skipped["circuit"].append(source.name)
@@ -100,8 +100,8 @@ def filter_selenium_fallbacks(
         if source.source_group and source.type in {"rss", "json"}
     }
     selenium_sources = [source for source in active_sources if source.type == "selenium"]
-    allowed: list[SourceConfig] = []
-    suppressed: list[str] = []
+    allowed: list[SourceConfig] = list()
+    suppressed: list[str] = list()
     for source in selenium_sources:
         if source.source_group and source.source_group in preferred_groups:
             suppressed.append(source.name)
@@ -125,7 +125,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def _load_profile(path: Path | None) -> CandidateProfile | None:
     if path is None or not path.is_file():
         return None
-    loaded: Any = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    loaded: Any = yaml.safe_load(path.read_text(encoding="utf-8")) or dict()
     if not isinstance(loaded, dict):
         raise ValueError(f"Candidate profile must be a YAML mapping: {path}")
     return CandidateProfile.from_mapping(loaded)
@@ -134,7 +134,7 @@ def _load_profile(path: Path | None) -> CandidateProfile | None:
 def _load_search_filters(path: Path | None) -> SearchFilters:
     if path is None or not path.is_file():
         return SearchFilters()
-    loaded: Any = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    loaded: Any = yaml.safe_load(path.read_text(encoding="utf-8")) or dict()
     if not isinstance(loaded, dict):
         raise ValueError(f"Search filters must be a YAML mapping: {path}")
     allowed = SearchFilters.__dataclass_fields__.keys()
@@ -150,14 +150,14 @@ async def _scrape_selenium_sources(
 ) -> tuple[list[RawJob], list[dict[str, str]], list[dict[str, Any]]]:
     enabled = [source for source in sources if source.request_ready and source.type == "selenium"]
     if not enabled:
-        return [], [], []
+        return list(), list(), list()
     from ooccupy_engine.scrapers.selenium_driver import SeleniumScraper
 
     scraper = SeleniumScraper(artifacts_dir)
     results = await asyncio.gather(*(scraper.scrape(source, recent_keys) for source in enabled), return_exceptions=True)
-    jobs: list[RawJob] = []
-    errors: list[dict[str, str]] = []
-    metrics: list[dict[str, Any]] = []
+    jobs: list[RawJob] = list()
+    errors: list[dict[str, str]] = list()
+    metrics: list[dict[str, Any]] = list()
     for source, result in zip(enabled, results, strict=True):
         if isinstance(result, BaseException):
             safe_error = redact_secrets(str(result))
@@ -193,7 +193,7 @@ async def run_pipeline(
     applied_urls: set[str] = set()
     applied_hashes: set[str] = set()
     client: NeonIngestionClient | None = None
-    source_health: dict[str, dict[str, Any]] = {}
+    source_health: dict[str, dict[str, Any]] = dict()
     if not dry_run:
         if not settings.neon_ingest_url or not settings.ingest_api_key:
             raise RuntimeError("NEON_INGEST_URL and INGEST_API_KEY are required for non-dry-run execution")
@@ -231,8 +231,8 @@ async def run_pipeline(
         )
 
     started = datetime.now(UTC)
-    errors: list[dict[str, str]] = []
-    source_metrics: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = list()
+    source_metrics: list[dict[str, Any]] = list()
     try:
         async with AsyncHttpClient(
             timeout_sec=settings.http_timeout_sec,
@@ -281,8 +281,8 @@ async def run_pipeline(
             } for item in identity_candidates], ensure_ascii=False, indent=2), encoding="utf-8",
         )
         if candidate_profile:
-            profile_preferences = candidate_profile.preferences or {}
-            preferred_locations = profile_preferences.get("search_locations", [])
+            profile_preferences = candidate_profile.preferences or dict()
+            preferred_locations = profile_preferences.get("search_locations", list())
             locations = [candidate_profile.location, candidate_profile.country]
             if isinstance(preferred_locations, list):
                 locations.extend(str(item) for item in preferred_locations if isinstance(item, str))
@@ -318,7 +318,7 @@ async def run_pipeline(
         output_path = settings.artifacts_dir / "dry_run_jobs.json"
         output_path.write_text(json.dumps(dry_run_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        ingestion_metrics: list[dict[str, Any]] = []
+        ingestion_metrics: list[dict[str, Any]] = list()
         assistant_digest: dict[str, Any] | None = None
         if dry_run:
             LOGGER.info("Dry run finished", extra={
