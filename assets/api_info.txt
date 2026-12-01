@@ -1,0 +1,82 @@
+https://jobicy.com/jobs-rss-feed#japi-playground
+GET https://jobicy.com/api/jobs?count=5&industry=data-science&tag=remote
+
+https://www.reed.co.uk/developers/jobseeker?utm_medium=email&utm_source=transactional&utm_campaign=in_jo_b2c_em_tra_ret_application_apikey
+token reed: 82f5cad2-269e-4ccf-97dc-b1bfc706f4b1
+
+https://findwork.dev/developers/
+api key: f5465da5c9953b60e09bb7efee300a3cb26073df
+
+$ curl https://findwork.dev/api/jobs/ --silent --header 'Authorization: Token xxxx'
+{
+  "count": 4385,
+  "next": "https://findwork.dev/api/jobs/?page=2",
+  "previous": null,
+  "results": [...]
+}
+
+$ curl "https://findwork.dev/api/jobs/?location=london&search=react&sort_by=relevance" --silent --header 'Authorization: Token xxxx' | jq . | head -n 30
+{
+  "count": 74,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 22313,
+      "role": "Frontend Developer",
+      "company_name": "Eurostar",
+      "location": "London, UK",
+      "remote": false
+    }
+  ]
+  
+https://arbeitnow.com/api/job-board-api
+https://publicapi.dev/arbeitnow-api
+
+https://jobsuche.api.bund.dev
+
+https://www.careerjet.com/partners/api/
+
+https://jooble.org/api/about
+Your unique API key is: "8e246617-db70-4f51-bd42-aa56d2ac5302"
+
+import http.client
+
+host = 'jooble.org'
+key = '<YOUR_API_KEY>'
+
+connection = http.client.HTTPConnection(host)
+#request headers
+headers = {"Content-type": "application/json"}
+#json query
+body = '{ "keywords": "it", "location": "Bern"}'
+connection.request('POST','/api/' + key, body, headers)
+response = connection.getresponse()
+print(response.status, response.reason)
+print(response.read())
+
+---
+
+var url = "https://jooble.org/api/";
+var key = "<YOUR_API_KEY>";
+var params = "{ keywords: 'it', location: 'Bern'}"
+
+//create xmlHttpRequest object
+var http = new XMLHttpRequest();
+//open connection. true - asynchronous, false - synchronous
+http.open("POST", url + key, true);
+
+//Send the proper header information
+http.setRequestHeader("Content-type", "application/json");
+	
+//Callback when the state changes
+http.onreadystatechange = function() {
+	if(http.readyState == 4 && http.status == 200) {
+		alert(http.responseText);
+	}
+}
+//Send request to the server
+http.send(params);
+
+list public API:
+https://publicapi.dev/category/jobs
