@@ -1,3 +1,15 @@
+/*
+__________________________________________
+author     = "Aryanto"
+copyright  = "Copyright 2026, Masterofray/OOccupy"
+credits    = ["aryanto"]
+version    = "1.2.1"
+email      = "aryanto.dandan@gmail.com"
+status     = "Development"
+created    = "2026-11-24"
+__________________________________________
+*/
+
 import { getSql } from "./db.js";
 
 export type AiPurpose = "profile-bootstrap" | "job-match" | "materials" | "application-answer" | "autofill" | "digest-summary";
