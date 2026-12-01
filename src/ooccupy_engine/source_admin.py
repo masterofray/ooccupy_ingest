@@ -26,7 +26,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("command", choices=("list", "validate", "probe", "quality"))
     parser.add_argument("--sources", type=Path, default=None, help="Registry YAML path")
-    parser.add_argument("--only", action="append", default=[], help="Limit to a named source; repeatable")
+    parser.add_argument("--only", action="append", default=list(), help="Limit to a named source; repeatable")
     parser.add_argument("--include-disabled", action="store_true", help="Include disabled sources in probe diagnostics")
     parser.add_argument("--limit", type=int, default=30, help="History rows for quality command (1-100)")
     parser.add_argument("--log-level", default=os.getenv("LOG_LEVEL", "INFO"))
@@ -68,7 +68,7 @@ def _list_sources(sources: list[SourceConfig]) -> None:
 
 
 def _validate_sources(sources: list[SourceConfig]) -> list[str]:
-    issues: list[str] = []
+    issues: list[str] = list()
     for source in sources:
         prefix = f"{source.name}: "
         if source.attribution_required and (not source.attribution_name or not source.attribution_url):
@@ -201,7 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "probe":
             return asyncio.run(_run_probe(selected, args.include_disabled))
         if args.command == "quality":
-            return asyncio.run(_show_quality(settings, [source.name for source in selected] if args.only else [], args.limit))
+            return asyncio.run(_show_quality(settings, [source.name for source in selected] if args.only else list(), args.limit))
         return 0
     except Exception:
         LOGGER.exception("Source registry command failed")
