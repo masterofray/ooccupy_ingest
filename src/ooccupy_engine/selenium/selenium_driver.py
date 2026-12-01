@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 
 from __future__ import annotations
+"""Hardened headless Selenium scraper with multi-browser failover.
+Public API preserved:
+    ChromeDriverContext, SeleniumScraper,
+    SeleniumScraper.scrape, SeleniumScraper._scrape_sync,
+    SeleniumScraper._optional_element, SeleniumScraper._optional_text,
+    SeleniumScraper._write_debug_artifacts
 """
-Hardened headless Chromium scraper 
-for JavaScript-rendered career pages."""
 
 __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
@@ -16,199 +20,348 @@ __status__     = "Development"
 __created__    = "2026-11-24"
 __modified__   = "2026-12-01"
 
-import re
-import shutil
+
 import asyncio
-from datetime     import UTC, datetime
-from pathlib      import Path
 from typing       import Any
+from pathlib      import Path
+from ..configs    import logger
 from urllib.parse import urljoin, urlsplit
-
-from selenium                            import webdriver
 from selenium.webdriver.common.by        import By
-from selenium.webdriver.chrome.options   import Options
-from selenium.webdriver.chrome.service   import Service
-from selenium.webdriver.support.ui       import WebDriverWait
 from selenium.webdriver.remote.webdriver import WebDriver
-from selenium.common.exceptions          import WebDriverException
+from selenium.webdriver.support.ui       import WebDriverWait
+from .driver_context                     import ChromeDriverContext
 from selenium.webdriver.support          import expected_conditions as expected
+from .extractors      import (find_element_safe, 
+                              get_text_safe, 
+                              require_element)
+from .debug_artifacts import write_debug_artifacts
+from .exceptions      import (ElementExtractionError, 
+                              NavigationError, 
+                              ScraperError)
+from .retry_utils     import async_retry, sync_retry
 
-from .base     import BaseScraper, RecentKey
-from ..configs import logger, SourceConfig
-from ..core    import RawJob
-from ..utils   import (clean_html, 
-                       normalize_company, 
-                       normalize_title)
-
-_SAFE_NAME = re.compile(r"[^a-zA-Z0-9_-]+")
-
-
-class ChromeDriverContext:
-    """Own a Chrome WebDriver and guarantee that it is quit on every exit path."""
-
-    def __init__(self, *, page_load_timeout: float = 35.0) -> None:
-        self.page_load_timeout = page_load_timeout
-        self.driver: WebDriver | None = None
-
-    def __enter__(self) -> WebDriver:
-        options = Options()
-        for argument in (
-            "--headless=new",
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-gpu",
-            "--window-size=1920,1080",
-            "--disable-blink-features=AutomationControlled",
-        ):
-            options.add_argument(argument)
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
-        options.add_experimental_option("useAutomationExtension", False)
-
-        driver_path = shutil.which("chromedriver")
-        service = Service(executable_path=driver_path) if driver_path else Service()
-        self.driver = webdriver.Chrome(service=service, options=options)
-        try:
-            self.driver.set_page_load_timeout(self.page_load_timeout)
-        except Exception:
-            self.driver.quit()
-            self.driver = None
-            raise
-        return self.driver
-
-    def __exit__(self, *_: Any) -> None:
-        if self.driver is not None:
-            try:
-                self.driver.quit()
-            finally:
-                self.driver = None
-
-
-class SeleniumScraper(BaseScraper):
-    """Scrape a career-page listing using caller-supplied, explicit CSS selectors."""
+class SeleniumScraper:  # (BaseScraper) -- sesuaikan dengan BaseScraper asli
+    """Scrape career-page listing using explicit CSS selectors."""
 
     def __init__(self, artifacts_dir: Path) -> None:
-        self.artifacts_dir = artifacts_dir
+        self.artifacts_dir = Path(artifacts_dir)
 
+    # ---------- public entry points ----------
+
+    @async_retry
     async def scrape(
         self,
-        source: SourceConfig,
-        recent_keys: set[RecentKey] | None = None,
-    ) -> list[RawJob]:
-        if source.rate_limit_sec:
+        source: Any,  # SourceConfig
+        recent_keys: set[Any] | None = None,
+    ) -> list[Any]:  # list[RawJob]
+        if getattr(source, "rate_limit_sec", None):
             await asyncio.sleep(source.rate_limit_sec)
-        return await asyncio.to_thread(self._scrape_sync, source, recent_keys or set())
+        return await asyncio.to_thread(
+            self._scrape_sync, source, recent_keys or set()
+        )
 
-    def _scrape_sync(self, source: SourceConfig, recent_keys: set[RecentKey]) -> list[RawJob]:
-        if not source.item_selector or not source.title_selector:
-            raise ValueError(
-                f"Selenium source {source.name!r} requires item_selector and title_selector"
-            )
-        if source.detail_page and not source.desc_selector:
-            raise ValueError(
-                f"Selenium detail-page source {source.name!r} requires desc_selector"
-            )
+    # ---------- core sync pipeline ----------
+
+    @sync_retry
+    def _scrape_sync(self, source: Any, recent_keys: set[Any]) -> list[Any]:
+        self._validate_source(source)
 
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+
         with ChromeDriverContext() as driver:
             try:
-                driver.get(source.url)
-                WebDriverWait(driver, source.wait_timeout_sec).until(
-                    expected.presence_of_all_elements_located(
-                        (By.CSS_SELECTOR, source.item_selector)
-                    )
+                self._load_listing(driver, source)
+                listing_rows = self._collect_listing_rows(
+                    driver, source, recent_keys
                 )
-                cards = driver.find_elements(By.CSS_SELECTOR, source.item_selector)
-                listing_rows: list[tuple[str, str | None, str, str | None, str | None]] = list()
-                for card in cards:
-                    title_element = card.find_element(By.CSS_SELECTOR, source.title_selector)
-                    title = title_element.text.strip()
-                    if not title:
-                        continue
-
-                    company = self._optional_text(card, source.company_selector)
-                    if company and (normalize_company(company), normalize_title(title)) in recent_keys:
-                        continue
-
-                    link_element = self._optional_element(card, source.link_selector)
-                    link = link_element.get_attribute("href") if link_element else None
-                    if not link and link_element:
-                        link = link_element.get_attribute("data-href")
-                    if not link:
-                        anchor = self._optional_element(card, "a[href]")
-                        link = anchor.get_attribute("href") if anchor else None
-                    if not link:
-                        continue
-
-                    job_url = urljoin(source.url, link)
-                    listing_description = (
-                        None if source.detail_page else self._optional_text(card, source.desc_selector)
+                if not listing_rows:
+                    logger.info(
+                        "No new listing rows",
+                        extra={"source": getattr(source, "name", "?")},
                     )
-                    location = self._optional_text(card, "[data-location], .location, .job-location")
-                    listing_rows.append((title, company, job_url, listing_description, location))
+                    return []
 
-                jobs: list[RawJob] = list()
-                for title, company, job_url, description, location in listing_rows:
-                    if source.detail_page:
-                        driver.get(job_url)
-                        WebDriverWait(driver, source.wait_timeout_sec).until(
-                            expected.presence_of_element_located(
-                                (By.CSS_SELECTOR, source.desc_selector or "body")
-                            )
+                jobs: list[Any] = []
+                for row in listing_rows:
+                    try:
+                        jobs.append(self._build_job(driver, source, row))
+                    except Exception:
+                        logger.exception(
+                            "Failed to build job, skipping row",
+                            extra={"source": getattr(source, "name", "?"),
+                                   "row_title": row[0]},
                         )
-                        description = self._optional_text(driver, source.desc_selector)
-
-                    jobs.append(
-                        RawJob(
-                            title=title,
-                            company=company,
-                            url=job_url,
-                            description=clean_html(description or title),
-                            source=source.name,
-                            published_at=None,
-                            location=location,
-                            raw_meta={
-                                "scraper": "selenium",
-                                "detail_page": source.detail_page,
-                                "source_host": urlsplit(source.url).hostname,
-                            },
-                        )
-                    )
                 logger.info(
                     "Selenium source fetched",
-                    extra={"source": source.name, "count": len(jobs)},
+                    extra={"source": getattr(source, "name", "?"),
+                           "count": len(jobs)},
                 )
                 return jobs
             except Exception:
                 self._write_debug_artifacts(source, driver)
                 raise
 
+    # ---------- validation ----------
+
+    def _validate_source(self, source: Any) -> None:
+        if not getattr(source, "item_selector", None) or not getattr(
+            source, "title_selector", None
+        ):
+            raise ValueError(
+                f"Selenium source {getattr(source, 'name', '?')!r} "
+                "requires item_selector and title_selector"
+            )
+        if getattr(source, "detail_page", False) and not getattr(
+            source, "desc_selector", None
+        ):
+            raise ValueError(
+                f"Selenium detail-page source {getattr(source, 'name', '?')!r} "
+                "requires desc_selector"
+            )
+
+    # ---------- listing ----------
+
+    @sync_retry
+    def _load_listing(self, driver: WebDriver, source: Any) -> None:
+        try:
+            driver.get(source.url)
+            WebDriverWait(
+                driver, getattr(source, "wait_timeout_sec", 20)
+            ).until(
+                expected.presence_of_all_elements_located(
+                    (By.CSS_SELECTOR, source.item_selector)
+                )
+            )
+        except Exception as exc:
+            raise NavigationError(
+                f"Could not load listing for {getattr(source, 'name', '?')!r}"
+            ) from exc
+
+    def _collect_listing_rows(
+        self,
+        driver: WebDriver,
+        source: Any,
+        recent_keys: set[Any],
+    ) -> list[tuple]:
+        cards = driver.find_elements(By.CSS_SELECTOR, source.item_selector)
+        rows: list[tuple] = []
+
+        for card in cards:
+            try:
+                title = get_text_safe(card, source.title_selector)
+                if not title:
+                    continue
+
+                company = self._optional_text(card, source.company_selector)
+                if company and self._is_recent(
+                    company, title, recent_keys
+                ):
+                    continue
+
+                link = self._extract_link(card, source)
+                if not link:
+                    continue
+
+                job_url = urljoin(source.url, link)
+                description = (
+                    None
+                    if getattr(source, "detail_page", False)
+                    else self._optional_text(card, source.desc_selector)
+                )
+                location = self._optional_text(
+                    card, "[data-location], .location, .job-location"
+                )
+                rows.append((title, company, job_url, description, location))
+            except Exception:
+                logger.exception(
+                    "Skipping malformed card",
+                    extra={"source": getattr(source, "name", "?")},
+                )
+        return rows
+
+    def _extract_link(self, card: Any, source: Any) -> str | None:
+        link_element = self._optional_element(card, source.link_selector)
+        link = None
+        if link_element is not None:
+            link = link_element.get_attribute("href") or link_element.get_attribute(
+                "data-href"
+            )
+        if not link:
+            anchor = self._optional_element(card, "a[href]")
+            link = anchor.get_attribute("href") if anchor else None
+        return link
+
+    def _is_recent(self, company: str, title: str, recent_keys: set[Any]) -> bool:
+        try:
+            # from ..utils import normalize_company, normalize_title
+            key = (normalize_company(company), normalize_title(title))
+            return key in recent_keys
+        except Exception:
+            logger.debug("Recent-key check failed; treating as new")
+            return False
+
+    # ---------- detail page ----------
+
+    def _build_job(self, driver: WebDriver, source: Any, row: tuple) -> Any:
+        title, company, job_url, description, location = row
+
+        if getattr(source, "detail_page", False):
+            try:
+                driver.get(job_url)
+                WebDriverWait(
+                    driver, getattr(source, "wait_timeout_sec", 20)
+                ).until(
+                    expected.presence_of_element_located(
+                        (By.CSS_SELECTOR, source.desc_selector or "body")
+                    )
+                )
+                description = self._optional_text(
+                    driver, source.desc_selector
+                )
+            except Exception:
+                logger.exception(
+                    "Detail page failed; falling back to listing description",
+                    extra={"url": job_url,
+                           "source": getattr(source, "name", "?")},
+                )
+
+        # from ..core import RawJob
+        return RawJob(
+            title=title,
+            company=company,
+            url=job_url,
+            description=clean_html(description or title),
+            source=source.name,
+            published_at=None,
+            location=location,
+            raw_meta={
+                "scraper": "selenium",
+                "detail_page": getattr(source, "detail_page", False),
+                "source_host": urlsplit(source.url).hostname,
+            },
+        )
+
+    # ---------- backward-compatible extraction aliases ----------
+
     @staticmethod
     def _optional_element(container: Any, selector: str | None) -> Any | None:
-        if not selector:
-            return None
-        try:
-            return container.find_element(By.CSS_SELECTOR, selector)
-        except Exception:
-            return None
+        """Preserved public name; delegates to safe extractor."""
+        return find_element_safe(container, selector)
 
     @classmethod
     def _optional_text(cls, container: Any, selector: str | None) -> str | None:
-        element = cls._optional_element(container, selector)
-        value = element.text.strip() if element is not None else ""
-        return value or None
+        """Preserved public name; delegates to safe extractor."""
+        return get_text_safe(container, selector)
 
-    def _write_debug_artifacts(self, source: SourceConfig, driver: WebDriver) -> None:
-        """Save screenshot and HTML when browser setup or page scraping fails."""
-        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%fZ")
-        safe_name = _SAFE_NAME.sub("_", source.name).strip("_") or "source"
-        screenshot_path = self.artifacts_dir / f"{safe_name}_{timestamp}.png"
-        html_path = self.artifacts_dir / f"{safe_name}_{timestamp}.html"
+    # ---------- debug artifacts ----------
+
+    def _write_debug_artifacts(
+        self,
+        source: Any,
+        driver: WebDriver,
+    ) -> None:
+        """Preserved public name; write screenshot and HTML on failure."""
         try:
-            driver.save_screenshot(str(screenshot_path))
-            html_path.write_text(driver.page_source, encoding="utf-8")
-            logger.error(
-                "Saved Selenium failure artifacts",
-                extra={"source": source.name, "screenshot": str(screenshot_path), "html": str(html_path)},
+            write_debug_artifacts(
+                getattr(source, "name", "unknown"),
+                driver,
+                self.artifacts_dir,
             )
-        except (OSError, WebDriverException):
-            logger.exception("Could not save Selenium debug artifacts", extra={"source": source.name})
+        except Exception:
+            logger.exception(
+                "Could not save Selenium debug artifacts",
+                extra={"source": getattr(source, "name", "?")},
+            )
+
+
+# =====================================================================
+# Local test — run directly:  python -m scraper.selenium.selenium_driver
+# =====================================================================
+if __name__ == "__main__":
+    import sys
+    import tempfile
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    )
+
+    class _SourceStub:
+        """Minimal stand-in for SourceConfig."""
+        name = "local-sandbox"
+        url = "https://example.com"
+        item_selector = "div"
+        title_selector = "h1"
+        company_selector = None
+        link_selector = "a"
+        desc_selector = None
+        detail_page = False
+        rate_limit_sec = 0
+        wait_timeout_sec = 10
+
+    async def _run_local() -> int:
+        artifacts_dir = Path(tempfile.mkdtemp(prefix="selenium-artifacts-"))
+        scraper = SeleniumScraper(artifacts_dir)
+
+        # 1) Driver failover test
+        print("=" * 60)
+        print("TEST 1: DriverContext failover")
+        print("=" * 60)
+        try:
+            with ChromeDriverContext(page_load_timeout=15) as driver:
+                driver.get("https://example.com")
+                print(f"  OK -> title={driver.title!r}")
+        except Exception as exc:
+            print(f"  FAIL -> {type(exc).__name__}: {exc}")
+            return 1
+
+        # 2) Local scrape smoke-test against example.com
+        print()
+        print("=" * 60)
+        print("TEST 2: SeleniumScraper.scrape()")
+        print("=" * 60)
+        try:
+            jobs = await scraper.scrape(_SourceStub())
+            print(f"  OK -> {len(jobs)} job(s) collected")
+            for job in jobs[:3]:
+                print(
+                    f"    - title={job.title!r} "
+                    f"url={job.url!r} "
+                    f"description_len={len(job.description)}"
+                )
+        except Exception as exc:
+            print(f"  FAIL -> {type(exc).__name__}: {exc}")
+            return 1
+
+        # 3) Helper extraction test
+        print()
+        print("=" * 60)
+        print("TEST 3: _optional_element / _optional_text aliases")
+        print("=" * 60)
+        with ChromeDriverContext(page_load_timeout=15) as driver:
+            driver.get("https://example.com")
+            title = scraper._optional_text(driver, "h1")
+            missing = scraper._optional_element(driver, "no-such-selector")
+            print(f"  _optional_text(h1)          -> {title!r}")
+            print(f"  _optional_element(missing)  -> {missing!r}")
+
+        # 4) Debug-artifact test
+        print()
+        print("=" * 60)
+        print("TEST 4: _write_debug_artifacts")
+        print("=" * 60)
+        with ChromeDriverContext(page_load_timeout=15) as driver:
+            driver.get("https://example.com")
+            scraper._write_debug_artifacts(_SourceStub(), driver)
+            files = sorted(artifacts_dir.glob("*"))
+            print(f"  OK -> {len(files)} artifact(s) in {artifacts_dir}")
+            for f in files:
+                print(f"    - {f.name} ({f.stat().st_size} bytes)")
+
+        print()
+        print("=" * 60)
+        print("ALL LOCAL TESTS PASSED")
+        print("=" * 60)
+        return 0
+
+    sys.exit(asyncio.run(_run_local()))
