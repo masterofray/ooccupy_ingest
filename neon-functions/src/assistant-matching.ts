@@ -1,3 +1,15 @@
+/*
+__________________________________________
+author     = "Aryanto"
+copyright  = "Copyright 2026, Masterofray/OOccupy"
+credits    = ["aryanto"]
+version    = "1.2.1"
+email      = "aryanto.dandan@gmail.com"
+status     = "Development"
+created    = "2026-11-24"
+__________________________________________
+*/
+
 export interface CandidateProfile {
   full_name?: string | null;
   headline?: string | null;
