@@ -34,7 +34,7 @@ class AsyncHttpClient:
         self._timeout = httpx.Timeout(timeout_sec, connect=min(timeout_sec, 10.0))
         self._semaphore = asyncio.Semaphore(min(5, max(1, concurrency)))
         self._retries = min(3, max(0, retries))
-        self._request_counts: dict[str, int] = {}
+        self._request_counts: dict[str, int] = dict()
         self._client = httpx.AsyncClient(
             timeout=self._timeout,
             follow_redirects=True,
