@@ -1,0 +1,79 @@
+name: Dev Engine Checker
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+
+    env:
+      PYTHONPATH: src
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ]; then pip install -e . || true; fi
+          pip install \
+            httpx \
+            pyyaml \
+            feedparser \
+            selectolax \
+            tenacity \
+            selenium \
+            mcp \
+            pytest \
+            pytest-asyncio
+
+      - name: Verify Python syntax across src and tests
+        run: python -m compileall -q src tests
+
+      - name: Smoke-test package imports and standalone failover
+        run: |
+          python - << 'EOF'
+          import importlib
+
+          modules = [
+              "ooccupy_engine",
+              "ooccupy_engine.configs",
+              "ooccupy_engine.connector",
+              "ooccupy_engine.core",
+              "ooccupy_engine.digests",
+              "ooccupy_engine.mcp",
+              "ooccupy_engine.scrapers",
+              "ooccupy_engine.search",
+              "ooccupy_engine.selenium",
+              "ooccupy_engine.utils",
+              "ooccupy_engine.pipeline",
+              "ooccupy_engine.source_admin",
+          ]
+          for mod in modules:
+              importlib.import_module(mod)
+              print(f"OK: {mod}")
+          EOF
+          python -m ooccupy_engine.pipeline --help > /dev/null
+          python -m ooccupy_engine.source_admin --help > /dev/null
+          python src/ooccupy_engine/pipeline.py --help > /dev/null
+          python src/ooccupy_engine/source_admin.py --help > /dev/null
+          python -m ooccupy_engine.utils
+
+      - name: Run full pytest suite
+        run: pytest -v --tb=short tests/
