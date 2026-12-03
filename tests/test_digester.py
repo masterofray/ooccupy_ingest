@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from ooccupy_engine.digester import digest_jobs, extract_salary
-from ooccupy_engine.models import RawJob
-from ooccupy_engine.utils.text import clean_html
+from ooccupy_engine.digests import digest_jobs, extract_salary
+from ooccupy_engine.core import RawJob
+from ooccupy_engine.utils import clean_html
 
 
 def test_html_sanitization_removes_scripts_styles_and_decodes_entities() -> None:
