@@ -37,10 +37,10 @@ from .digextractors  import (classify_remote_type,
                              parse_money_value,
                              parse_published_iso,
                              resolve_job_location)
-from .core           import JobRecord, RawJob, role_fingerprint
-from .search         import annualize_compensation, infer_salary_period
-from .scrapers       import RecentKey
-from .utils          import (canonicalize_url,
+from ..core          import JobRecord, RawJob, role_fingerprint
+from ..search        import annualize_compensation, infer_salary_period
+from ..scrapers      import RecentKey
+from ..utils         import (canonicalize_url,
                              clean_html,
                              normalize_company,
                              normalize_title,
