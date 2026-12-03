@@ -150,10 +150,10 @@ async def test_error_scenarios_and_tool_validation() -> None:
 async def _run_all_tests() -> None:
     """Execute all unit tests sequentially when run as a standalone script."""
     await test_api_retry_and_failover()
-    print("[PASS] test_api_retry_and_failover")
+    logger.info("[PASS] test_api_retry_and_failover")
 
     await test_error_scenarios_and_tool_validation()
-    print("[PASS] test_error_scenarios_and_tool_validation")
+    logger.info("[PASS] test_error_scenarios_and_tool_validation")
 
 
 if __name__ == "__main__":
