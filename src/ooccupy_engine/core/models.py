@@ -417,4 +417,4 @@ if __name__ == "__main__":
     except ValueError:
         pass
 
-    print("All model validation, failover, and serialization tests passed!")
+    logger.info("All model validation, failover, and serialization tests passed!")
