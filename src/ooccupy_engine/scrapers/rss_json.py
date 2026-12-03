@@ -357,4 +357,4 @@ if __name__ == "__main__":
     # --- _has_recent_key sanity check (empty set -> False) ---
     assert _has_recent_key(jobs[0], set()) is False
 
-    print("\n[OK] All rss_json internal tests passed.")
+    logger.info("\n[OK] All rss_json internal tests passed.")
