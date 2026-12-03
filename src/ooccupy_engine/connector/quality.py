@@ -411,7 +411,7 @@ def _run_self_tests() -> None:
     empty_report : dict[str, Any] = apply_quality_assessments([])
     assert empty_report == {"total": 0, "by_source": {}}
 
-    print("[PASS] All quality assessment and failover self-tests succeeded.")
+    logger.info("[PASS] All quality assessment and failover self-tests succeeded.")
 
 
 if __name__ == "__main__":
