@@ -14,29 +14,57 @@ from collections.abc import Sequence
 from typing     import Any
 from pathlib    import Path
 from datetime   import UTC, datetime
-from .configs   import (Settings, 
-                        SourceConfig, 
-                        configure_logging, 
-                        load_registry, 
-                        logger)
-from .connector import (NeonIngestionClient, 
-                        apply_quality_assessments)
-from .core      import (RawJob, 
-                        collapse_for_digest, 
-                        find_cross_source_candidates)
-from .digests   import (build_digest,
-                        digest_jobs,
-                        filter_applied_jobs,
-                        filter_recent_jobs,
-                        write_digest_artifacts)
-from .scrapers  import RssJsonScraper
-from .search    import (SearchFilters, 
-                        filter_jobs,
-                        CandidateProfile, 
-                        score_job,
-                        build_search_plan)
-from .utils     import (AsyncHttpClient, 
-                        redact_secrets)
+try:
+    from .configs   import (Settings,
+                            SourceConfig,
+                            configure_logging,
+                            load_registry,
+                            logger)
+    from .connector import (NeonIngestionClient,
+                            apply_quality_assessments)
+    from .core      import (RawJob,
+                            collapse_for_digest,
+                            find_cross_source_candidates)
+    from .digests   import (build_digest,
+                            digest_jobs,
+                            filter_applied_jobs,
+                            filter_recent_jobs,
+                            write_digest_artifacts)
+    from .scrapers  import RssJsonScraper
+    from .search    import (SearchFilters,
+                            filter_jobs,
+                            CandidateProfile,
+                            score_job,
+                            build_search_plan)
+    from .utils     import (AsyncHttpClient,
+                            redact_secrets)
+except ImportError:
+    _pkg_parent = str(Path(__file__).resolve().parent.parent)
+    if _pkg_parent not in sys.path:
+        sys.path.insert(0, _pkg_parent)
+    from ooccupy_engine.configs   import (Settings,
+                                          SourceConfig,
+                                          configure_logging,
+                                          load_registry,
+                                          logger)
+    from ooccupy_engine.connector import (NeonIngestionClient,
+                                          apply_quality_assessments)
+    from ooccupy_engine.core      import (RawJob,
+                                          collapse_for_digest,
+                                          find_cross_source_candidates)
+    from ooccupy_engine.digests   import (build_digest,
+                                          digest_jobs,
+                                          filter_applied_jobs,
+                                          filter_recent_jobs,
+                                          write_digest_artifacts)
+    from ooccupy_engine.scrapers  import RssJsonScraper
+    from ooccupy_engine.search    import (SearchFilters,
+                                          filter_jobs,
+                                          CandidateProfile,
+                                          score_job,
+                                          build_search_plan)
+    from ooccupy_engine.utils     import (AsyncHttpClient,
+                                          redact_secrets)
 
 
 def _as_utc_timestamp(value: Any) -> datetime | None:
