@@ -1,38 +1,43 @@
-"""Async sliding-window rate limiter (standalone, no httpx dependency)."""
+#!/usr/bin/env python3
 
 from __future__ import annotations
+"""Async sliding-window rate limiter (standalone, no httpx dependency)."""
+
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.2.1"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-03"
+
 
 import asyncio
 import time
 from collections import deque
-
-try:
-    from ..config import logger
-except (ImportError, ValueError):
-    import logging
-    logger = logging.getLogger(__name__)
-
+from ..configs   import logger
 
 class AsyncRateLimiter:
     """Limit calls to ``max_calls`` per ``period_sec`` using a sliding window.
-
-    Parameters
-    ----------
-    max_calls:
-        Maximum number of calls permitted per window (>= 1).
-    period_sec:
-        Window length in seconds (> 0).
+    max_calls : Maximum number of calls permitted per window (>= 1).
+    period_sec: Window length in seconds (> 0).
     """
 
-    def __init__(self, max_calls: int, period_sec: float) -> None:
+    def __init__(self, 
+                 max_calls  : int, 
+                 period_sec : float,
+                ) -> None:
         if max_calls < 1:
             raise ValueError("max_calls must be >= 1")
         if period_sec <= 0:
             raise ValueError("period_sec must be > 0")
-        self._max_calls = max_calls
-        self._period_sec = period_sec
-        self._timestamps: deque[float] = deque()
-        self._lock = asyncio.Lock()
+        self._max_calls  : int          = max_calls
+        self._period_sec : float        = period_sec
+        self._timestamps : deque[float] = deque()
+        self._lock       : asyncio.Lock = asyncio.Lock()
 
     async def acquire(self) -> None:
         """Block until a slot is available, then record the call."""
@@ -62,18 +67,17 @@ class AsyncRateLimiter:
             self._timestamps.popleft()
 
 
-# ── self-test ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import asyncio as _asyncio
 
     async def _run() -> None:
         limiter = AsyncRateLimiter(max_calls=3, period_sec=0.2)
-        t0 = time.monotonic()
+        t0      = time.monotonic()
         for _ in range(6):
             await limiter.acquire()
         elapsed = time.monotonic() - t0
         # 6 calls @ 3/0.2s → at least one full extra window (~0.2s)
         assert elapsed >= 0.15, elapsed
-        print(f"http_limiter: passed (elapsed={elapsed:.3f}s)")
+        logger.info(f"http_limiter: passed (elapsed={elapsed:.3f}s)")
 
     _asyncio.run(_run())
