@@ -32,7 +32,7 @@ import asyncio
 from typing          import Any
 from collections.abc import Iterable, Mapping
 from ..core          import RawJob
-from .scrapers       import BaseScraper, RecentKey
+from .base           import BaseScraper, RecentKey
 from ..configs       import logger, SourceConfig
 from ..utils         import (AsyncHttpClient,
                              normalize_company,
