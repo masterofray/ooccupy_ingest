@@ -60,7 +60,7 @@ def main() -> None:
         pass
     except Exception as exc:
         # Write startup failures to stderr so MCP stdio framing on stdout stays intact
-        print(f"[ooccupy-data-engine] Fatal startup error: {exc}", file=sys.stderr)
+        logger.info(f"[ooccupy-data-engine] Fatal startup error: {exc}", file=sys.stderr)
         sys.exit(1)
 
 
