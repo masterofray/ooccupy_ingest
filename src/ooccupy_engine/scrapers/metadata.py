@@ -194,4 +194,4 @@ if __name__ == "__main__":
         description  = None,
         published_at = None,
     ) is None
-    print("\n[OK] All metadata local test drive checks passed.")
+    logger.info("\n[OK] All metadata local test drive checks passed.")
