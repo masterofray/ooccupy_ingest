@@ -1,34 +1,35 @@
-"""HTML → clean text and link extraction helpers."""
+#!/usr/bin/env python3
 
 from __future__ import annotations
+"""HTML → clean text and link extraction helpers."""
 
-import html as html_module
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.2.1"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-03"
+
+
 import re
+import html       as html_module
 from urllib.parse import urljoin
+from ..configs    import logger
+from .constants   import HIDDEN_HTML_TAGS, WHITESPACE_PATTERN
+from selectolax.parser import HTMLParser as SelectolaxHTMLParser
 
-try:
-    from ..config import logger
-except (ImportError, ValueError):
-    import logging
-    logger = logging.getLogger(__name__)
-
-try:
-    from selectolax.parser import HTMLParser as SelectolaxHTMLParser
-except ImportError:  # pragma: no cover - minimal offline environment
-    SelectolaxHTMLParser = None  # type: ignore[assignment,misc]
-
-try:
-    from .constants import HIDDEN_HTML_TAGS, WHITESPACE_PATTERN
-except ImportError:
-    from constants import HIDDEN_HTML_TAGS, WHITESPACE_PATTERN  # type: ignore
-
-_LINK_HREF_PATTERN = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
+_LINK_HREF_PATTERN     = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
 _INVALID_LINK_PREFIXES = ("#", "javascript:", "mailto:", "tel:")
 
-
-# ── public helpers ──────────────────────────────────────────────────────────
 def clean_html(value: str | None) -> str:
-    """Remove active/hidden HTML and return entity-decoded, whitespace-normalized text."""
+    """
+    Remove active/hidden HTML and 
+    return entity-decoded, 
+    whitespace-normalized text."""
     if not value:
         return ""
     try:
@@ -55,9 +56,9 @@ def extract_links(html: str, *, base_url: str | None = None) -> list[str]:
     try:
         if SelectolaxHTMLParser is not None:
             parser = SelectolaxHTMLParser(html)
-            raw = [n.attributes.get("href", "") for n in parser.css("a[href]")]
+            raw    = [n.attributes.get("href", "") for n in parser.css("a[href]")]
         else:
-            raw = _LINK_HREF_PATTERN.findall(html)
+            raw    = _LINK_HREF_PATTERN.findall(html)
     except Exception:
         logger.exception("Link extraction failed; returning empty list")
         return []
@@ -84,8 +85,8 @@ def _stdlib_text_extract(value: str) -> str:
     class _TextExtractor(StdHTMLParser):
         def __init__(self) -> None:
             super().__init__(convert_charrefs=True)
-            self.parts: list[str] = []
-            self.hidden_depth = 0
+            self.parts        : list[str] = list()
+            self.hidden_depth : int       = 0
 
         def handle_starttag(self, tag, attrs):  # noqa: D401
             if tag.lower() in HIDDEN_HTML_TAGS:
@@ -108,10 +109,10 @@ def _stdlib_text_extract(value: str) -> str:
 if __name__ == "__main__":
     sample = "<html><body><p>Hello&nbsp;<b>World</b></p><script>bad()</script></body></html>"
     assert clean_html(sample) == "Hello World"
-    assert clean_html(None) == ""
-    links = extract_links(
+    assert clean_html(None)   == ""
+    links  = extract_links(
         '<a href="/a">A</a><a href="https://x.com/b">B</a><a href="#frag">C</a>',
         base_url="https://example.com/root",
     )
     assert links == ["https://example.com/a", "https://x.com/b"], links
-    print("text_html: all self-tests passed")
+    logger.info("text_html: all self-tests passed")
