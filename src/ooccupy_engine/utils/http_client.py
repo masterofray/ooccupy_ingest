@@ -1,91 +1,79 @@
-"""Bounded async HTTP transport with conditional GET and retry-after support."""
+#!/usr/bin/env python3
 
 from __future__ import annotations
+"""Bounded async HTTP transport with conditional GET and retry-after support."""
 
-import asyncio
-from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
-from urllib.parse import urlsplit
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.2.1"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-03"
 
 import httpx
-
-try:
-    from ..config import logger
-except (ImportError, ValueError):
-    import logging
-    logger = logging.getLogger(__name__)
-
-try:
-    from .constants import (
-        ACCEPT_HEADER,
-        DEFAULT_CONCURRENCY,
-        DEFAULT_CONNECT_TIMEOUT_SEC,
-        DEFAULT_RETRIES,
-        DEFAULT_TIMEOUT_SEC,
-        HARD_MAX_CONCURRENCY,
-        HARD_MAX_RETRIES,
-        HTTP_NOT_MODIFIED,
-        USER_AGENT,
-        is_retryable_status,
-    )
-    from .http_limiter import AsyncRateLimiter
-    from .http_retry import compute_retry_delay
-except ImportError:  # standalone execution fallback
-    from constants import (  # type: ignore
-        ACCEPT_HEADER,
-        DEFAULT_CONCURRENCY,
-        DEFAULT_CONNECT_TIMEOUT_SEC,
-        DEFAULT_RETRIES,
-        DEFAULT_TIMEOUT_SEC,
-        HARD_MAX_CONCURRENCY,
-        HARD_MAX_RETRIES,
-        HTTP_NOT_MODIFIED,
-        USER_AGENT,
-        is_retryable_status,
-    )
-    from http_limiter import AsyncRateLimiter  # type: ignore
-    from http_retry import compute_retry_delay  # type: ignore
+import asyncio
+from typing          import Any
+from urllib.parse    import urlsplit
+from collections.abc import Awaitable, Callable, Mapping
+from ..configs       import logger
+from .http_limiter  import AsyncRateLimiter
+from .http_retry    import compute_retry_delay
+from .constants      import (ACCEPT_HEADER,
+                             DEFAULT_CONCURRENCY,
+                             DEFAULT_CONNECT_TIMEOUT_SEC,
+                             DEFAULT_RETRIES,
+                             DEFAULT_TIMEOUT_SEC,
+                             HARD_MAX_CONCURRENCY,
+                             HARD_MAX_RETRIES,
+                             HTTP_NOT_MODIFIED,
+                             USER_AGENT,
+                             is_retryable_status)
 
 SleepFn = Callable[[float], Awaitable[None]]
 
 
 class AsyncHttpClient:
     """Shared httpx session with global concurrency and transient-error retries.
-
     Backwards-compatible with the original ``utils.http.AsyncHttpClient``.
     Optional extras (all keyword-only and default off):
-
     * ``rate_limit=(max_calls, period_sec)`` — sliding-window rate limiter.
     * ``sleep=<async fn>`` — injectable sleeper (useful for tests).
     """
-
     def __init__(
         self,
         *,
-        timeout_sec: float = DEFAULT_TIMEOUT_SEC,
-        concurrency: int = DEFAULT_CONCURRENCY,
-        retries: int = DEFAULT_RETRIES,
-        transport: httpx.AsyncBaseTransport | None = None,
-        rate_limit: tuple[int, float] | None = None,
-        sleep: SleepFn | None = None,
+        timeout_sec : float                            = DEFAULT_TIMEOUT_SEC,
+        concurrency : int                              = DEFAULT_CONCURRENCY,
+        retries     : int                              = DEFAULT_RETRIES,
+        transport   : httpx.AsyncBaseTransport | None  = None,
+        rate_limit  : tuple[int, float] | None         = None,
+        sleep       : SleepFn | None                   = None,
     ) -> None:
-        self._timeout = httpx.Timeout(
-            timeout_sec, connect=min(timeout_sec, DEFAULT_CONNECT_TIMEOUT_SEC)
+        self._timeout        = httpx.Timeout(
+            timeout_sec,
+            connect=min(timeout_sec, DEFAULT_CONNECT_TIMEOUT_SEC),
         )
-        self._semaphore = asyncio.Semaphore(
+        self._semaphore      = asyncio.Semaphore(
             min(HARD_MAX_CONCURRENCY, max(1, concurrency))
         )
-        self._retries = min(HARD_MAX_RETRIES, max(0, retries))
-        self._request_counts: dict[str, int] = {}
-        self._sleep: SleepFn = sleep or asyncio.sleep
-        self._rate_limiter = (
+        self._retries        = min(HARD_MAX_RETRIES, max(0, retries))
+        self._request_counts : dict[str, int] = {}
+        self._sleep          : SleepFn        = sleep or asyncio.sleep
+        self._rate_limiter   = (
             AsyncRateLimiter(rate_limit[0], rate_limit[1]) if rate_limit else None
         )
-        self._client = httpx.AsyncClient(
-            timeout=self._timeout,
-            follow_redirects=True,
-            headers={"User-Agent": USER_AGENT, "Accept": ACCEPT_HEADER},
-            transport=transport,
+        self._client         = httpx.AsyncClient(
+            timeout          = self._timeout,
+            follow_redirects = True,
+            headers          = {
+                "User-Agent" : USER_AGENT,
+                "Accept"     : ACCEPT_HEADER,
+            },
+            transport        = transport,
         )
         logger.debug(
             "AsyncHttpClient initialised (concurrency=%d, retries=%d, rate_limit=%s)",
@@ -102,23 +90,23 @@ class AsyncHttpClient:
     # ── core request ────────────────────────────────────────────────────────
     async def request(
         self,
-        method: str,
-        url: str,
+        method             : str,
+        url                : str,
         *,
-        params: Mapping[str, Any] | None = None,
-        json_body: Mapping[str, Any] | None = None,
-        headers: Mapping[str, str] | None = None,
-        auth: httpx.Auth | tuple[str, str] | None = None,
-        allow_not_modified: bool = False,
-        request_tag: str | None = None,
+        params             : Mapping[str, Any] | None              = None,
+        json_body          : Mapping[str, Any] | None              = None,
+        headers            : Mapping[str, str] | None              = None,
+        auth               : httpx.Auth | tuple[str, str] | None   = None,
+        allow_not_modified : bool                                  = False,
+        request_tag        : str | None                            = None,
     ) -> httpx.Response:
         """Send a request and retry network, 429, and 5xx failures only."""
-        last_error: Exception | None = None
-        target = urlsplit(url)
-        host = target.hostname or "unknown"
+        last_error : Exception | None = None
+        target                        = urlsplit(url)
+        host                          = target.hostname or "unknown"
 
         for attempt in range(self._retries + 1):
-            response: httpx.Response | None = None
+            response : httpx.Response | None = None
             try:
                 async with self._semaphore:
                     if self._rate_limiter is not None:
@@ -138,10 +126,10 @@ class AsyncHttpClient:
                     response = await self._client.request(
                         method.upper(),
                         url,
-                        params=params,
-                        json=json_body,
-                        headers=headers,
-                        auth=auth,
+                        params  = params,
+                        json    = json_body,
+                        headers = headers,
+                        auth    = auth,
                     )
 
                 if allow_not_modified and response.status_code == HTTP_NOT_MODIFIED:
@@ -153,11 +141,11 @@ class AsyncHttpClient:
 
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 last_error = exc
-                resp = (
+                resp       = (
                     response if response is not None else getattr(exc, "response", None)
                 )
-                status = resp.status_code if resp is not None else None
-                retryable = isinstance(exc, httpx.TransportError) or is_retryable_status(
+                status     = resp.status_code if resp is not None else None
+                retryable  = isinstance(exc, httpx.TransportError) or is_retryable_status(
                     status
                 )
                 if not retryable or attempt >= self._retries:
@@ -173,10 +161,10 @@ class AsyncHttpClient:
                 logger.warning(
                     "HTTP request failed; retrying",
                     extra={
-                        "attempt": attempt + 1,
-                        "host": host,
-                        "status": status,
-                        "delay_sec": round(delay, 2),
+                        "attempt"   : attempt + 1,
+                        "host"      : host,
+                        "status"    : status,
+                        "delay_sec" : round(delay, 2),
                     },
                 )
                 await self._sleep(delay)
@@ -192,65 +180,69 @@ class AsyncHttpClient:
     # ── convenience wrappers ────────────────────────────────────────────────
     async def get(
         self,
-        url: str,
+        url                : str,
         *,
-        headers: Mapping[str, str] | None = None,
-        params: Mapping[str, Any] | None = None,
-        allow_not_modified: bool = False,
+        headers            : Mapping[str, str] | None = None,
+        params             : Mapping[str, Any] | None = None,
+        allow_not_modified : bool                     = False,
     ) -> httpx.Response:
         return await self.request(
             "GET",
             url,
-            headers=headers,
-            params=params,
-            allow_not_modified=allow_not_modified,
+            headers            = headers,
+            params             = params,
+            allow_not_modified = allow_not_modified,
         )
 
     async def post(
         self,
-        url: str,
+        url       : str,
         *,
-        json_body: Mapping[str, Any] | None = None,
-        headers: Mapping[str, str] | None = None,
-        params: Mapping[str, Any] | None = None,
-        auth: httpx.Auth | tuple[str, str] | None = None,
+        json_body : Mapping[str, Any] | None            = None,
+        headers   : Mapping[str, str] | None            = None,
+        params    : Mapping[str, Any] | None            = None,
+        auth      : httpx.Auth | tuple[str, str] | None = None,
     ) -> httpx.Response:
         return await self.request(
             "POST",
             url,
-            params=params,
-            json_body=json_body,
-            headers=headers,
-            auth=auth,
+            params    = params,
+            json_body = json_body,
+            headers   = headers,
+            auth      = auth,
         )
 
     async def head(
         self,
-        url: str,
+        url     : str,
         *,
-        headers: Mapping[str, str] | None = None,
-        params: Mapping[str, Any] | None = None,
+        headers : Mapping[str, str] | None = None,
+        params  : Mapping[str, Any] | None = None,
     ) -> httpx.Response:
         return await self.request("HEAD", url, headers=headers, params=params)
 
     async def put(
         self,
-        url: str,
+        url       : str,
         *,
-        json_body: Mapping[str, Any] | None = None,
-        headers: Mapping[str, str] | None = None,
-        auth: httpx.Auth | tuple[str, str] | None = None,
+        json_body : Mapping[str, Any] | None            = None,
+        headers   : Mapping[str, str] | None            = None,
+        auth      : httpx.Auth | tuple[str, str] | None = None,
     ) -> httpx.Response:
         return await self.request(
-            "PUT", url, json_body=json_body, headers=headers, auth=auth
+            "PUT",
+            url,
+            json_body = json_body,
+            headers   = headers,
+            auth      = auth,
         )
 
     async def delete(
         self,
-        url: str,
+        url     : str,
         *,
-        headers: Mapping[str, str] | None = None,
-        auth: httpx.Auth | tuple[str, str] | None = None,
+        headers : Mapping[str, str] | None            = None,
+        auth    : httpx.Auth | tuple[str, str] | None = None,
     ) -> httpx.Response:
         return await self.request("DELETE", url, headers=headers, auth=auth)
 
@@ -292,11 +284,12 @@ if __name__ == "__main__":
             return _httpx.Response(200, json={"ok": True})
 
         async with AsyncHttpClient(
-            transport=_httpx.MockTransport(handler), sleep=_noop_sleep
+            transport = _httpx.MockTransport(handler),
+            sleep     = _noop_sleep,
         ) as client:
             resp = await client.get("https://example.com/x", request_tag="ok")
-            assert resp.status_code == 200
-            assert client.request_count("ok") == 1
+            assert resp.status_code             == 200
+            assert client.request_count("ok")   == 1
 
         # 2) Retry on 503, then succeed
         state = {"n": 0}
@@ -308,21 +301,25 @@ if __name__ == "__main__":
             return _httpx.Response(200, json={"ok": True})
 
         async with AsyncHttpClient(
-            transport=_httpx.MockTransport(flaky), retries=2, sleep=_noop_sleep
+            transport = _httpx.MockTransport(flaky),
+            retries   = 2,
+            sleep     = _noop_sleep,
         ) as client:
             resp = await client.get("https://example.com/flaky", request_tag="flaky")
-            assert resp.status_code == 200
-            assert client.request_count("flaky") == 2
+            assert resp.status_code               == 200
+            assert client.request_count("flaky")  == 2
 
         # 3) 304 allowed
         def not_modified(request: _httpx.Request) -> _httpx.Response:
             return _httpx.Response(304)
 
         async with AsyncHttpClient(
-            transport=_httpx.MockTransport(not_modified), sleep=_noop_sleep
+            transport = _httpx.MockTransport(not_modified),
+            sleep     = _noop_sleep,
         ) as client:
             resp = await client.get(
-                "https://example.com/cond", allow_not_modified=True
+                "https://example.com/cond",
+                allow_not_modified=True,
             )
             assert resp.status_code == 304
 
@@ -331,7 +328,9 @@ if __name__ == "__main__":
             return _httpx.Response(404)
 
         async with AsyncHttpClient(
-            transport=_httpx.MockTransport(not_found), retries=3, sleep=_noop_sleep
+            transport = _httpx.MockTransport(not_found),
+            retries   = 3,
+            sleep     = _noop_sleep,
         ) as client:
             try:
                 await client.get("https://example.com/nope", request_tag="404")
@@ -341,6 +340,6 @@ if __name__ == "__main__":
                 raise AssertionError("expected HTTPStatusError for 404")
             assert client.request_count("404") == 1
 
-        print("http_client: all self-tests passed")
+        logger.info("http_client: all self-tests passed")
 
     _asyncio.run(_run())
