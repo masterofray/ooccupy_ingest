@@ -509,4 +509,4 @@ if __name__ == "__main__":
     assert len(rok_jobs) == 1
     assert rok_jobs[0].title == "Fullstack Engineer"
 
-    print("\n[OK] All json_parsers local test drive checks passed.")
+    logger.info("\n[OK] All json_parsers local test drive checks passed.")
