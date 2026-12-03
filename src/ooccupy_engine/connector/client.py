@@ -545,7 +545,7 @@ if __name__ == "__main__":
     # =========================================================================
 
     async def _run_self_tests() -> None:
-        print("=== Running NeonIngestionClient Self-Tests ===")
+        logger.info("=== Running NeonIngestionClient Self-Tests ===")
         expected_batches = math.ceil(SAMPLE_JOB_COUNT / TEST_CHUNK_SIZE)
 
         # 1. Test normal operations (GET endpoints, chunked POST ingest, assistant digest)
@@ -624,7 +624,7 @@ if __name__ == "__main__":
 
             digest_res = await client.run_digest(max_jobs=TEST_DIGEST_MAX_JOBS)
             assert digest_res["digest_id"] == MOCK_DIGEST_ID
-        print("[PASS] Test 1: Normal GET/POST/Digest & chunking berhasil.")
+        logger.info("[PASS] Test 1: Normal GET/POST/Digest & chunking berhasil.")
 
         # 2. Test Failover Scenario: Primary mengalami ConnectTimeout -> otomatis pindah ke Fallback
         failover_keys_seen: list[str] = list()
@@ -655,7 +655,7 @@ if __name__ == "__main__":
             res = await client.ingest_jobs([SAMPLE_JOBS[0]], run_trigger=TEST_MANUAL_TRIGGER)
             assert res[0]["run_id"] == MOCK_FALLBACK_RUN_ID
             assert len(failover_keys_seen) == 1
-        print("[PASS] Test 2: Failover dari primary timeout ke fallback endpoint berhasil.")
+        logger.info("[PASS] Test 2: Failover dari primary timeout ke fallback endpoint berhasil.")
 
         # 3. Test Failover Exhaustion: Primary (503) & Fallback (502) gagal -> lempar NeonFailoverError
         def primary_503(_: httpx.Request) -> httpx.Response:
@@ -677,7 +677,7 @@ if __name__ == "__main__":
                 raise AssertionError("Seharusnya melempar NeonFailoverError")
             except NeonFailoverError as exc:
                 assert "primary=" in str(exc) and "fallback=" in str(exc)
-        print("[PASS] Test 3: NeonFailoverError tertangkap saat primary & fallback keduanya down.")
+        logger.info("[PASS] Test 3: NeonFailoverError tertangkap saat primary & fallback keduanya down.")
 
         # 4. Test Unexpected 302 Redirect Guard
         def redirect_handler(request: httpx.Request) -> httpx.Response:
@@ -697,8 +697,8 @@ if __name__ == "__main__":
                 raise AssertionError("Seharusnya gagal pada status 302")
             except httpx.HTTPStatusError as exc:
                 assert exc.response.status_code == 302
-        print("[PASS] Test 4: Unexpected 302 redirect tertangani dengan eksplisit.")
+        logger.info("[PASS] Test 4: Unexpected 302 redirect tertangani dengan eksplisit.")
 
-        print("=== Semua test lulus! ===")
+        logger.info("=== Semua test lulus! ===")
 
     asyncio.run(_run_self_tests())
