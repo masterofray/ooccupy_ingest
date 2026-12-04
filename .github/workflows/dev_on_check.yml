@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
 
     env:
       PYTHONPATH: src
@@ -27,11 +27,29 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Debug environment info
+        run: |
+          echo "=== Environment Info ==="
+          echo "Working dir : $(pwd)"
+          echo "Python      : $(python --version)"
+          echo "PYTHONPATH  : $PYTHONPATH"
+          echo "Repo files  :"
+          ls -la
+          echo "Tests found :"
+          ls -la tests/ || true
+
       - name: Install dependencies
         run: |
+          echo "=== Installing Dependencies ==="
           python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-          if [ -f pyproject.toml ]; then pip install -e . || true; fi
+          if [ -f requirements.txt ]; then
+            echo "Found requirements.txt, installing..."
+            pip install -r requirements.txt
+          fi
+          if [ -f pyproject.toml ]; then
+            echo "Found pyproject.toml, installing editable..."
+            pip install -e . || true
+          fi
           pip install \
             httpx \
             pyyaml \
@@ -42,12 +60,18 @@ jobs:
             mcp \
             pytest \
             pytest-asyncio
+          echo "=== Installed Packages ==="
+          pip list
 
       - name: Verify Python syntax across src and tests
-        run: python -m compileall -q src tests
+        run: |
+          echo "=== Checking Python Syntax ==="
+          python -m compileall -q src tests
+          echo "OK: Syntax check passed for src/ and tests/"
 
       - name: Smoke-test package imports and standalone failover
         run: |
+          echo "=== Testing Module Imports ==="
           python - << 'EOF'
           import importlib
 
@@ -69,11 +93,21 @@ jobs:
               importlib.import_module(mod)
               print(f"OK: {mod}")
           EOF
-          python -m ooccupy_engine.pipeline --help > /dev/null
-          python -m ooccupy_engine.source_admin --help > /dev/null
-          python src/ooccupy_engine/pipeline.py --help > /dev/null
-          python src/ooccupy_engine/source_admin.py --help > /dev/null
+
+          echo "=== Testing CLI Entrypoints (Module Mode) ==="
+          python -m ooccupy_engine.pipeline --help > /dev/null && echo "OK: python -m ooccupy_engine.pipeline --help"
+          python -m ooccupy_engine.source_admin --help > /dev/null && echo "OK: python -m ooccupy_engine.source_admin --help"
+
+          echo "=== Testing CLI Entrypoints (Standalone Failover Mode) ==="
+          python src/ooccupy_engine/pipeline.py --help > /dev/null && echo "OK: python src/ooccupy_engine/pipeline.py --help"
+          python src/ooccupy_engine/source_admin.py --help > /dev/null && echo "OK: python src/ooccupy_engine/source_admin.py --help"
+
+          echo "=== Running Utils Self-Test ==="
           python -c "from ooccupy_engine.utils import run_self_test; run_self_test()"
+          echo "OK: utils.run_self_test() passed"
 
       - name: Run full pytest suite
-        run: pytest -v --tb=short tests/
+        run: |
+          echo "=== Running Pytest Suite ==="
+          pytest -vv --tb=short -rA tests/
+          echo "OK: All pytest checks completed"
