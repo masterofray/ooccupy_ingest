@@ -7,7 +7,6 @@ version    = "1.2.1"
 email      = "aryanto.dandan@gmail.com"
 status     = "Development"
 created    = "2026-11-24"
-modified   = "2026-12-04"
 __________________________________________
 */
 
