@@ -73,7 +73,7 @@ jobs:
           python -m ooccupy_engine.source_admin --help > /dev/null
           python src/ooccupy_engine/pipeline.py --help > /dev/null
           python src/ooccupy_engine/source_admin.py --help > /dev/null
-          python -m ooccupy_engine.utils
+          python -c "from ooccupy_engine.utils import run_self_test; run_self_test()"
 
       - name: Run full pytest suite
         run: pytest -v --tb=short tests/
