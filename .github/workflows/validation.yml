@@ -9,6 +9,7 @@ on:
       - "config/**"
       - "sql/**"
       - "pyproject.toml"
+      - ".github/workflows/validation.yml"
   pull_request:
     branches: [master]
 
