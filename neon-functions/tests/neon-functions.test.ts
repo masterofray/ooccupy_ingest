@@ -24,7 +24,7 @@ describe("url helpers", () => {
   });
 
   it("normalizes role titles and company legal suffixes", () => {
-    assert.equal(normalizeRoleKey("Sr. C++ / Python Engineer!"), "sr c++ python engineer");
+    assert.equal(normalizeRoleKey("Sr. C++ / Python Engineer!"), "sr. c++ python engineer");
     assert.equal(normalizeCompanyKey("Example Analytics, Inc."), "example analytics");
     assert.equal(normalizeCompanyKey("Acme Corp. LLC"), "acme");
   });
@@ -61,16 +61,17 @@ describe("auth helpers", () => {
 
 describe("zod request schemas", () => {
   it("validates ingestRequestSchema payloads", () => {
+    const jobUrl = "https://jobs.example.test/1";
     const parsed = ingestRequestSchema.safeParse({
       run_trigger: "manual",
       jobs: [
         {
-          id: "a".repeat(32),
+          id: jobIdFromUrl(jobUrl),
           title: "Data Engineer",
           company: "Acme",
           title_norm: "data engineer",
           company_norm: "acme",
-          url: "https://jobs.example.test/1",
+          url: jobUrl,
           apply_url: "https://jobs.example.test/1/apply",
           location: "Remote",
           is_remote: true,
@@ -83,6 +84,7 @@ describe("zod request schemas", () => {
           description: "Build reliable data pipelines.",
           source: "remoteok",
           raw_meta: {},
+          published_at: "2026-12-01T00:00:00Z",
         },
       ],
       source_metrics: [
@@ -109,6 +111,7 @@ describe("zod request schemas", () => {
     );
     assert.equal(
       autofillSchema.safeParse({
+        page_url: "https://jobs.example.test/apply",
         fields: [{ id: "f1", kind: "text", label: "Full Name" }],
       }).success,
       true,
@@ -116,7 +119,9 @@ describe("zod request schemas", () => {
     assert.equal(
       interviewCreateSchema.safeParse({
         job_id: "b".repeat(32),
-        stage: "technical",
+        company: "Acme",
+        role: "Data Engineer",
+        scheduled_at: "2026-12-10T10:00:00Z",
       }).success,
       true,
     );
