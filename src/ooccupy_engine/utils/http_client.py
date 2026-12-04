@@ -93,12 +93,12 @@ class AsyncHttpClient:
         method             : str,
         url                : str,
         *,
-        params             : Mapping[str, Any] | None              = None,
-        json_body          : Mapping[str, Any] | None              = None,
-        headers            : Mapping[str, str] | None              = None,
-        auth               : httpx.Auth | tuple[str, str] | None   = None,
-        allow_not_modified : bool                                  = False,
-        request_tag        : str | None                            = None,
+        params             : Mapping[str, Any] | None            = None,
+        json_body          : Mapping[str, Any] | None            = None,
+        headers            : Mapping[str, str] | None            = None,
+        auth               : httpx.Auth | tuple[str, str] | None = None,
+        allow_not_modified : bool                                = False,
+        request_tag        : str | None                          = None,
     ) -> httpx.Response:
         """Send a request and retry network, 429, and 5xx failures only."""
         last_error : Exception | None = None
