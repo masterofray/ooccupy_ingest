@@ -12,6 +12,7 @@ __pycache__/
 node_modules/
 dist/
 artifacts/*
+.test-dist/
 
 # Contains personal candidate information; never commit this local file.
 config/candidate_profile.yaml
