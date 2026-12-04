@@ -129,8 +129,8 @@ async function handleCompare(request: Request): Promise<Response> {
   if (!parsed.success) return jsonResponse({ error: "Invalid comparison", details: parsed.error.flatten() }, 400);
   const sql = getSql();
   const [jobs, profiles] = await Promise.all([
-    sql.query<QueryRow>(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id=ANY($1::varchar[])`, [parsed.data.job_ids]),
-    sql.query<QueryRow>("SELECT * FROM candidate_profile WHERE id=1", []),
+    sql.query(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id=ANY($1::varchar[])`, [parsed.data.job_ids]),
+    sql.query("SELECT * FROM candidate_profile WHERE id=1", []),
   ]);
   if (jobs.length !== parsed.data.job_ids.length) {
     const found = new Set(jobs.map((job) => String(job.id)));
@@ -167,7 +167,7 @@ async function handleCompare(request: Request): Promise<Response> {
   }).sort((left, right) => right.assessment.score - left.assessment.score);
   const profileVersion = Number(profile.profile_version || 1);
   const resultPayload = { items, note: "Salary amounts are shown in their source currencies. No foreign-exchange conversion is applied." };
-  const saved = await sql.query<{ comparison_id: string }>(
+  const saved = await sql.query(
     `INSERT INTO job_comparison_runs (profile_version,job_ids,results)
      VALUES ($1,$2::varchar[],$3::jsonb) RETURNING comparison_id`,
     [profileVersion, parsed.data.job_ids, JSON.stringify(resultPayload)],
@@ -230,7 +230,7 @@ async function handleAssistantSourceQuality(request: Request): Promise<Response>
 async function handleAnalytics(): Promise<Response> {
   const sql = getSql();
   const [totals, applications, funnel, sources, quality, calendar] = await Promise.all([
-    sql.query<QueryRow>(
+    sql.query(
       `SELECT (SELECT COUNT(*)::integer FROM jobs WHERE created_at >= NOW()-INTERVAL '30 days') AS jobs_30d,
        (SELECT COUNT(*)::integer FROM saved_jobs) AS saved_jobs,
        (SELECT COUNT(*)::integer FROM applied_jobs) AS applications,
