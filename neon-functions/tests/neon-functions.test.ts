@@ -135,7 +135,7 @@ describe("assistant matching", () => {
       primary_skills: ["Python", "SQL", "TypeScript"],
       secondary_skills: ["Docker"],
       target_titles: ["Data Engineer"],
-      remote_only: true,
+      preferences: { remote_only: true },
       country: "Indonesia",
     };
 
@@ -158,7 +158,7 @@ describe("assistant matching", () => {
       id: "b".repeat(32),
       location: "Austin, TX (Onsite)",
       is_remote: false,
-      remote_type: "onsite",
+      raw_meta: { remote_type: "onsite" },
     };
 
     const goodScore = assessJob(profile, goodJob);
