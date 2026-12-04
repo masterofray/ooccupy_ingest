@@ -4,6 +4,12 @@ on:
   push:
     branches: [dev]
   workflow_dispatch:
+    inputs:
+      pytest_args:
+        description: "Argumen tambahan untuk pytest (opsional)"
+        required: false
+        default: "-vv --tb=short -rA tests/"
+        type: string
 
 jobs:
   test:
@@ -109,5 +115,5 @@ jobs:
       - name: Run full pytest suite
         run: |
           echo "=== Running Pytest Suite ==="
-          pytest -vv --tb=short -rA tests/
+          pytest ${{ inputs.pytest_args || '-vv --tb=short -rA tests/' }}
           echo "OK: All pytest checks completed"
