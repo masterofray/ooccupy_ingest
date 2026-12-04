@@ -632,4 +632,4 @@ if __name__ == '__main__':
     bench_results = find_cross_source_candidates(synthetic_jobs)
     elapsed_ms = (time.perf_counter() - t0) * 1000
 
-    print(f"All assertions passed! Found {len(bench_results)} duplicates in 2,000 jobs ({elapsed_ms:.2f} ms).")
+    logger.info(f"All assertions passed! Found {len(bench_results)} duplicates in 2,000 jobs ({elapsed_ms:.2f} ms).")

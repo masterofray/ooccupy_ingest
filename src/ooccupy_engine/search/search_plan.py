@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from ooccupy_engine.matching import CandidateProfile
+from .matching import CandidateProfile
 
 
 @dataclass(slots=True, frozen=True)

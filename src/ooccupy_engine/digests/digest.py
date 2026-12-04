@@ -305,4 +305,4 @@ if __name__ == "__main__":
         md_text = unscored_artifacts["markdown"].read_text(encoding="utf-8")
         assert md_text.count("## Unscored jobs") == 1
 
-    print("All digest build, failover, and artifact rendering tests passed!")
+    logger.info("All digest build, failover, and artifact rendering tests passed!")

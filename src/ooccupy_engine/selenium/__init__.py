@@ -11,7 +11,6 @@ You can now also import directly from the package::
 from scraper.selenium import SeleniumScraper, ChromeDriverContext
 """
 
-
 __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
 __credits__    = ["aryanto"]

@@ -6,10 +6,10 @@ from typing import Any
 import httpx
 import pytest
 
-from ooccupy_engine.config import SourceConfig
+from ooccupy_engine.configs import SourceConfig
 from ooccupy_engine.pipeline import select_pollable_sources
-from ooccupy_engine.scrapers.rss_json import RssJsonScraper
-from ooccupy_engine.utils.http import AsyncHttpClient
+from ooccupy_engine.scrapers import RssJsonScraper
+from ooccupy_engine.utils import AsyncHttpClient
 
 
 def _source(name: str, *, poll: int = 3600, quota: int | None = 10) -> SourceConfig:

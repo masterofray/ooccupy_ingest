@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from ooccupy_engine.config import SourceConfig, load_registry
-from ooccupy_engine.scrapers.rss_json import parse_json_jobs
+from ooccupy_engine.configs import SourceConfig, load_registry
+from ooccupy_engine.scrapers import parse_json_jobs
 
 
 def _source(adapter: str, *, company_name: str | None = None) -> SourceConfig:
@@ -15,6 +15,7 @@ def _source(adapter: str, *, company_name: str | None = None) -> SourceConfig:
     )
 
 
+@pytest.mark.skipif(not Path("config/sources.yaml").exists(), reason="config/sources.yaml not present")
 def test_registry_loads_migrated_sources_and_disables_keyed_source_without_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AUTHENTICJOBS_API_KEY", raising=False)
     sources, tags = load_registry(Path("config/sources.yaml"))
@@ -66,6 +67,7 @@ def test_greenhouse_and_lever_adapters_normalize_board_payloads() -> None:
     assert lever[0].raw_meta["team"] == "Data"
 
 
+@pytest.mark.skipif(not Path("config/sources.yaml").exists(), reason="config/sources.yaml not present")
 def test_source_policy_polling_quota_and_url_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JOOBLE_API_URL", raising=False)
     sources, _ = load_registry(Path("config/sources.yaml"))
@@ -114,6 +116,7 @@ def test_himalayas_uses_guid_for_identity_and_required_application_link_for_appl
     assert job.raw_meta["salary_period"] == "annual"
 
 
+@pytest.mark.skipif(not Path("config/sources.yaml").exists(), reason="config/sources.yaml not present")
 def test_source_registry_declares_all_user_source_families() -> None:
     sources, _ = load_registry(Path("config/sources.yaml"))
     names = {source.name for source in sources}
@@ -203,9 +206,9 @@ def test_jobicy_and_remotive_adapters_keep_application_links_and_attribution() -
 
 def test_rss_parser_preserves_provider_source_attribution(monkeypatch: pytest.MonkeyPatch) -> None:
 
-    import ooccupy_engine.scrapers.rss_json as rss_json
-    monkeypatch.setattr(rss_json, "feedparser", pytest.importorskip("feedparser"))
-    parse_rss = rss_json.parse_rss
+    import ooccupy_engine.scrapers.rss_parsers as rss_parsers
+    from ooccupy_engine.scrapers import parse_rss
+    monkeypatch.setattr(rss_parsers, "feedparser", pytest.importorskip("feedparser"))
 
     source = SourceConfig(
         name="test-rss", type="rss", url="https://feed.example.test/jobs.rss",

@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ooccupy_engine.models import JobRecord
+from ..core import JobRecord
 
 
 def _norm(value: str) -> str:

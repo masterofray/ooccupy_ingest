@@ -122,4 +122,4 @@ if __name__ == "__main__":
     for env_key in ("TEST_BEARER_TOKEN", "TEST_HEADER_KEY", "TEST_BASIC_KEY", "TEST_QUERY_KEY"):
         os.environ.pop(env_key, None)
 
-    print("\n[OK] All auth internal tests passed.")
+    logger.info("\n[OK] All auth internal tests passed.")

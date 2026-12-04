@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Iterable
 
-from ooccupy_engine.models import JobRecord
+from ..core import JobRecord
 
 
 @dataclass(slots=True, frozen=True)

@@ -1,4 +1,6 @@
+#!/usr/bin/env python3
 
+from __future__ import annotations
 """Scrapers package.
 Contains RSS/JSON/API-based scrapers and their parsing helpers.
 Public names are re-exported lazily from `scrapers.rss_json` so that
@@ -6,42 +8,45 @@ Public names are re-exported lazily from `scrapers.rss_json` so that
 keeps working without eagerly importing optional dependencies.
 """
 
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.2.1"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-04"
+
+from typing    import Any
 from importlib import import_module
-from typing import Any
+from .base     import RecentKey
+from ..configs import logger
 
-from .base import RecentKey
-from ..configs import logger  # adjust if your logger lives elsewhere
+__all__ = [# Main scraper class
+           "RssJsonScraper",
+           # Public parsers
+           "parse_json_jobs",
+           "parse_rss",
+           # Stable helpers that external code may import
+           "_source_metadata",
+           "_source_attribution_meta",
+           "_record",
+           "_auth_for_source",
+           "_has_recent_key",
+           # Low-level parse utilities
+           "_string",
+           "_iso_date",
+           "_lookup",
+           "_rows",
+           "_display",
+           "_salary_text",
+           "_rss_published",
+           "_extract_company_from_title",
+           "_parse_hn_jobs",
+           "_parse_with_field_map"]
 
-
-__all__ = [
-    # Main scraper class
-    "RssJsonScraper",
-    # Public parsers
-    "parse_json_jobs",
-    "parse_rss",
-    # Stable helpers that external code may import
-    "_source_metadata",
-    "_source_attribution_meta",
-    "_record",
-    "_auth_for_source",
-    "_has_recent_key",
-    # Low-level parse utilities
-    "_string",
-    "_iso_date",
-    "_lookup",
-    "_rows",
-    "_display",
-    "_salary_text",
-    "_rss_published",
-    "_extract_company_from_title",
-    "_parse_hn_jobs",
-    "_parse_with_field_map",
-]
-
-
-# Map: public name -> (module path, attribute name)
-# All entries point at `scrapers.rss_json` because that module re-exports
-# every helper from the private submodules (parse_helpers, metadata, ...).
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "RssJsonScraper":               (".rss_json", "RssJsonScraper"),
     "parse_json_jobs":              (".rss_json", "parse_json_jobs"),

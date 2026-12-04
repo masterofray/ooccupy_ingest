@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 
-from ooccupy_engine.filters import SearchFilters, filter_jobs
-from ooccupy_engine.identity import collapse_for_digest, find_cross_source_candidates, normalize_identity_location, role_fingerprint
-from ooccupy_engine.matching import CandidateProfile
-from ooccupy_engine.models import JobRecord
-from ooccupy_engine.quality import apply_quality_assessments, assess_job_quality
-from ooccupy_engine.salary import annualize_compensation, infer_salary_period, normalize_salary_period
-from ooccupy_engine.search_plan import build_search_plan
+from ooccupy_engine.search.filters import SearchFilters, filter_jobs
+from ooccupy_engine.core import collapse_for_digest, find_cross_source_candidates, normalize_identity_location, role_fingerprint
+from ooccupy_engine.search.matching import CandidateProfile
+from ooccupy_engine.core import JobRecord
+from ooccupy_engine.connector import apply_quality_assessments, assess_job_quality
+from ooccupy_engine.search.salary import annualize_compensation, infer_salary_period, normalize_salary_period
+from ooccupy_engine.search.search_plan import build_search_plan
 
 
 def job(

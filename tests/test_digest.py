@@ -4,10 +4,10 @@ import csv
 import json
 from pathlib import Path
 
-from ooccupy_engine.digest import build_digest, write_digest_artifacts
-from ooccupy_engine.digester import digest_jobs
-from ooccupy_engine.matching import CandidateProfile
-from ooccupy_engine.models import RawJob
+from ooccupy_engine.digests import build_digest, write_digest_artifacts
+from ooccupy_engine.digests import digest_jobs
+from ooccupy_engine.search.matching import CandidateProfile
+from ooccupy_engine.core import RawJob
 
 
 def test_digest_artifacts_are_written_and_html_is_escaped(tmp_path: Path) -> None:

@@ -1,0 +1,119 @@
+name: Dev Engine Checker
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+    inputs:
+      pytest_args:
+        description: "Argumen tambahan untuk pytest (opsional)"
+        required: false
+        default: "-vv --tb=short -rA tests/"
+        type: string
+
+jobs:
+  test:
+    name: Test Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    env:
+      PYTHONPATH: src
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Debug environment info
+        run: |
+          echo "=== Environment Info ==="
+          echo "Working dir : $(pwd)"
+          echo "Python      : $(python --version)"
+          echo "PYTHONPATH  : $PYTHONPATH"
+          echo "Repo files  :"
+          ls -la
+          echo "Tests found :"
+          ls -la tests/ || true
+
+      - name: Install dependencies
+        run: |
+          echo "=== Installing Dependencies ==="
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            echo "Found requirements.txt, installing..."
+            pip install -r requirements.txt
+          fi
+          if [ -f pyproject.toml ]; then
+            echo "Found pyproject.toml, installing editable..."
+            pip install -e . || true
+          fi
+          pip install \
+            httpx \
+            pyyaml \
+            feedparser \
+            selectolax \
+            tenacity \
+            selenium \
+            mcp \
+            pytest \
+            pytest-asyncio
+          echo "=== Installed Packages ==="
+          pip list
+
+      - name: Verify Python syntax across src and tests
+        run: |
+          echo "=== Checking Python Syntax ==="
+          python -m compileall -q src tests
+          echo "OK: Syntax check passed for src/ and tests/"
+
+      - name: Smoke-test package imports and standalone failover
+        run: |
+          echo "=== Testing Module Imports ==="
+          python - << 'EOF'
+          import importlib
+
+          modules = [
+              "ooccupy_engine",
+              "ooccupy_engine.configs",
+              "ooccupy_engine.connector",
+              "ooccupy_engine.core",
+              "ooccupy_engine.digests",
+              "ooccupy_engine.mcp",
+              "ooccupy_engine.scrapers",
+              "ooccupy_engine.search",
+              "ooccupy_engine.selenium",
+              "ooccupy_engine.utils",
+              "ooccupy_engine.pipeline",
+              "ooccupy_engine.source_admin",
+          ]
+          for mod in modules:
+              importlib.import_module(mod)
+              print(f"OK: {mod}")
+          EOF
+
+          echo "=== Testing CLI Entrypoints (Module Mode) ==="
+          python -m ooccupy_engine.pipeline --help > /dev/null && echo "OK: python -m ooccupy_engine.pipeline --help"
+          python -m ooccupy_engine.source_admin --help > /dev/null && echo "OK: python -m ooccupy_engine.source_admin --help"
+
+          echo "=== Testing CLI Entrypoints (Standalone Failover Mode) ==="
+          python src/ooccupy_engine/pipeline.py --help > /dev/null && echo "OK: python src/ooccupy_engine/pipeline.py --help"
+          python src/ooccupy_engine/source_admin.py --help > /dev/null && echo "OK: python src/ooccupy_engine/source_admin.py --help"
+
+          echo "=== Running Utils Self-Test ==="
+          python -c "from ooccupy_engine.utils import run_self_test; run_self_test()"
+          echo "OK: utils.run_self_test() passed"
+
+      - name: Run full pytest suite
+        run: |
+          echo "=== Running Pytest Suite ==="
+          pytest ${{ inputs.pytest_args || '-vv --tb=short -rA tests/' }}
+          echo "OK: All pytest checks completed"

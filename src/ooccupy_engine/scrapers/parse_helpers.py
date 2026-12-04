@@ -161,9 +161,9 @@ if __name__ == "__main__":
         ],
     }
 
-    print("Request ID :", _lookup(messy_payload, "meta.request_id"))
+    logger.info("Request ID :", _lookup(messy_payload, "meta.request_id"))
     rows = _rows(messy_payload, "jobs")
-    print(f"Total rows : {len(rows)}\n")
+    logger.info(f"Total rows : {len(rows)}\n")
 
     for idx, row in enumerate(rows, start=1):
         logger.debug(f"--- Row #{idx} ---")

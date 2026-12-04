@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from ooccupy_engine.digester import digest_jobs, filter_recent_jobs
-from ooccupy_engine.models import RawJob
-from ooccupy_engine.utils.text import (
+from ooccupy_engine.digests import digest_jobs, filter_recent_jobs
+from ooccupy_engine.core import RawJob
+from ooccupy_engine.utils import (
     canonicalize_url,
     normalize_company,
     redact_secrets,

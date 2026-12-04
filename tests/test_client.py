@@ -5,9 +5,9 @@ import json
 import httpx
 import pytest
 
-from ooccupy_engine.client import NeonIngestionClient
-from ooccupy_engine.digester import digest_jobs
-from ooccupy_engine.models import JobRecord, RawJob
+from ooccupy_engine.connector import NeonIngestionClient
+from ooccupy_engine.digests import digest_jobs
+from ooccupy_engine.core import JobRecord, RawJob
 
 
 def _jobs(count: int) -> list[JobRecord]:

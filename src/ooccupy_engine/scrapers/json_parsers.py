@@ -22,6 +22,7 @@ from ..core          import RawJob
 from .metadata       import _record
 from ..configs       import logger, SourceConfig
 from .parse_helpers  import (_string, 
+                             _iso_date,
                              _lookup, 
                              _rows, 
                              _display, 
@@ -509,4 +510,4 @@ if __name__ == "__main__":
     assert len(rok_jobs) == 1
     assert rok_jobs[0].title == "Fullstack Engineer"
 
-    print("\n[OK] All json_parsers local test drive checks passed.")
+    logger.info("\n[OK] All json_parsers local test drive checks passed.")
