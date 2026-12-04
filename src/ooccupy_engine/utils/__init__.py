@@ -121,8 +121,8 @@ def run_self_test() -> None:
                 sleep      = _noop,
                 rate_limit = (5, 1.0),
             ) as client:
-                resp = await client.get(
-                "https://example.com/x", request_tag="pkg-smoke")
+                resp = await client.request(
+                "GET", "https://example.com/x", request_tag = "pkg-smoke")
                 assert resp.status_code == 200
                 assert client.request_count("pkg-smoke") == 1
 
