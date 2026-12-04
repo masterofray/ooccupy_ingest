@@ -172,10 +172,10 @@ export async function generateWithFallback(
   if (!providers.length) throw new Error("No AI provider configured; set at least one supported provider key");
   const sql = getSql();
   const providerNames = providers.map((provider) => provider.name);
-  const healthRows = await sql.query<{ provider: string; circuit_open_until: string | null }>(
+  const healthRows = (await sql.query(
     "SELECT provider,circuit_open_until FROM ai_provider_health WHERE provider=ANY($1::text[])",
     [providerNames],
-  ).catch(() => [] as Array<{ provider: string; circuit_open_until: string | null }>);
+  ).catch(() => [])) as Array<{ provider: string; circuit_open_until: string | null }>;
   const circuitState = new Map(healthRows.map((row) => [row.provider, row.circuit_open_until]));
   const now = Date.now();
   const available = providers.filter((provider) => {
