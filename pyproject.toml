@@ -1,75 +1,74 @@
 [project]
-name = "ooccupy-data-engine"
-version = "2.3.0"
-description = "API-first job discovery, enrichment, matching, digest orchestration, and application-assistant backend."
-readme = "README.md"
-requires-python = ">=3.12"
-license = { text = "MIT" }
-authors = [{ name = "ooccupy-data-engine contributors" }]
-keywords = ["job-scraping", "rss", "selenium", "neon", "postgresql", "data-pipeline", "job-matching", "mcp"]
+name            = "ooccupy-data-ingestion"
+version         = "1.2.1"
+description     = "API-first job discovery, enrichment, matching, digest orchestration, and application-assistant backend."
+readme          = "README.md"
+requires-python = ">=3.11"
+license         = { text = "MIT" }
+authors         = [{ name = "ooccupy-data-engine contributors" }]
+keywords        = ["job-scraping", "rss", "selenium", "neon", "postgresql", "data-pipeline", "job-matching", "mcp"]
 
-classifiers = [
+classifiers     = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
-  "Topic :: Internet :: WWW/HTTP",
-]
-dependencies = [
+  "Topic :: Internet :: WWW/HTTP"]
+dependencies    = [
   "feedparser>=6.0.11,<7",
   "httpx>=0.27.2,<1",
   "PyYAML>=6.0.2,<7",
   "selectolax>=0.3.26,<1",
   "selenium>=4.27,<5",
-]
+  "tenacity>=8.2,<10"]
 
 [project.scripts]
-ooccupy-sources = "ooccupy_engine.source_admin:main"
-ooccupy-mcp = "ooccupy_engine.mcp_server:main"
+ooccupy-pipeline = "ooccupy_engine.pipeline:main"
+ooccupy-sources  = "ooccupy_engine.source_admin:main"
+ooccupy-mcp      = "ooccupy_engine.mcp.mcp_server:main"
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.9.0,<2"]
+mcp              = ["mcp>=1.9.0,<3"]
 
 [dependency-groups]
-dev = [
-  "mypy>=1.13,<2",
-  "pytest>=8.3,<9",
-  "pytest-asyncio>=0.24,<2",
-  "ruff>=0.8,<1",
-  "types-PyYAML>=6.0.12,<7",
-]
+dev              = ["mypy>=1.13,<2",
+                    "pytest>=8.3,<10",
+                    "pytest-asyncio>=0.24,<2",
+                    "ruff>=0.8,<1",
+                    "types-PyYAML>=6.0.12,<7"]
 
 [build-system]
-requires = ["hatchling>=1.26"]
-build-backend = "hatchling.build"
+requires         = ["hatchling>=1.26"]
+build-backend    = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/ooccupy_engine"]
+packages         = ["src/ooccupy_engine"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
-testpaths = ["tests"]
-asyncio_mode = "auto"
-addopts = "-ra"
+pythonpath       = ["src"]
+testpaths        = ["tests"]
+asyncio_mode     = "auto"
+addopts          = "-ra"
 
 [tool.ruff]
-line-length = 100
-target-version = "py312"
-src = ["src"]
+line-length      = 100
+target-version   = "py311"
+src              = ["src"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
-ignore = ["E501"]
+select           = ["E", "F", "I", "B", "UP"]
+ignore           = ["E501"]
 
 [tool.mypy]
-python_version = "3.12"
-strict = true
-mypy_path = "src"
+python_version         = "3.11"
+strict                 = true
+mypy_path              = "src"
 ignore_missing_imports = true
-warn_unreachable = true
-show_error_codes = true
+warn_unreachable       = true
+show_error_codes       = true
 
 [[tool.mypy.overrides]]
-module = ["feedparser", "selenium.*", "selectolax.*"]
+module                 = ["feedparser", "selenium.*", "selectolax.*"]
 ignore_missing_imports = true
