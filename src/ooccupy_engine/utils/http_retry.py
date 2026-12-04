@@ -33,17 +33,16 @@ def parse_retry_after(value: str | None) -> float | None:
         return max(0.0, float(value))
     except (ValueError, TypeError):
         pass
-    finally:
-        try:
-            parsed = email.utils.parsedate_to_datetime(value)
-            if parsed is None:
-                return None
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=UTC)
-            return max(0.0, (parsed - datetime.now(UTC)).total_seconds())
-        except (TypeError, ValueError, OverflowError):
-            logger.warning("Could not parse Retry-After value %r", value)
+    try:
+        parsed = email.utils.parsedate_to_datetime(value)
+        if parsed is None:
             return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return max(0.0, (parsed - datetime.now(UTC)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("Could not parse Retry-After value %r", value)
+        return None
 
 def compute_retry_delay(
         response, # httpx.Response | None
