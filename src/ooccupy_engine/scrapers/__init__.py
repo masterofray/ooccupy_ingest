@@ -24,7 +24,7 @@ from importlib import import_module
 from .base     import RecentKey
 from ..configs import logger
 
-__all__ = "RssJsonScraper",
+__all__ = ["RssJsonScraper",
            "parse_json_jobs",
            "parse_rss",
            "_source_metadata",
