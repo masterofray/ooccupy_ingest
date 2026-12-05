@@ -24,8 +24,9 @@ jobs:
     timeout-minutes: 35
     env:
       RUN_TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
       LOG_LEVEL: INFO
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,45 +39,111 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v4
         with:
-          enable-cache: true
+          enable-cache: false
 
       - name: Install Chrome
+        continue-on-error: true
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: stable
           install-dependencies: true
 
       - name: Install matching ChromeDriver
+        continue-on-error: true
         uses: nanasess/setup-chromedriver@v2
 
       - name: Resolve Python lockfile
-        run: uv lock
+        run: |
+          echo "=== Resolving uv.lock ==="
+          uv lock
+          echo "OK: uv.lock resolved"
 
       - name: Install Python dependencies
-        run: uv sync --frozen
+        run: |
+          echo "=== Installing Python dependencies ==="
+          uv sync --frozen
+          echo "OK: Dependencies synced"
+
+      - name: Debug environment and configuration
+        env:
+          NEON_INGEST_URL       : ${{ secrets.NEON_INGEST_URL }}
+          INGEST_API_KEY        : ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY       : ${{ secrets.APPLIER_API_KEY }}
+          AUTHENTICJOBS_API_KEY : ${{ secrets.AUTHENTICJOBS_API_KEY }}
+          ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}
+          CAREERJET_API_KEY     : ${{ secrets.CAREERJET_API_KEY }}
+          CAREERJET_USER_IP     : ${{ vars.CAREERJET_USER_IP }}
+          FINDWORK_API_KEY      : ${{ secrets.FINDWORK_API_KEY }}
+          REED_API_KEY          : ${{ secrets.REED_API_KEY }}
+          JOBSPIPE_API_KEY      : ${{ secrets.JOBSPIPE_API_KEY }}
+          TEAMTAILOR_API_KEY    : ${{ secrets.TEAMTAILOR_API_KEY }}
+        shell: bash
+        run: |
+          echo "=== Pipeline Debug Info ==="
+          echo "Event       : ${{ github.event_name }}"
+          echo "RUN_TRIGGER : $RUN_TRIGGER"
+          echo "DRY_RUN     : $DRY_RUN"
+          echo "LOG_LEVEL   : $LOG_LEVEL"
+          echo "Python      : $(uv run python --version)"
+          echo "Chrome      : $(google-chrome --version 2>/dev/null || echo 'not available')"
+          echo "ChromeDriver: $(chromedriver --version 2>/dev/null || echo 'not available')"
+          echo "=== Secrets Presence Check (values redacted) ==="
+          for var in NEON_INGEST_URL INGEST_API_KEY APPLIER_API_KEY AUTHENTICJOBS_API_KEY ADZUNA_APP_ID ADZUNA_APP_KEY JOOBLE_API_URL CAREERJET_API_KEY CAREERJET_USER_IP FINDWORK_API_KEY REED_API_KEY JOBSPIPE_API_KEY TEAMTAILOR_API_KEY; do
+            if [[ -n "${!var:-}" ]]; then
+              echo "  $var: [SET]"
+            else
+              echo "  $var: [EMPTY]"
+            fi
+          done
 
       - name: Run scraping and ingestion pipeline
         env:
-          NEON_INGEST_URL: ${{ secrets.NEON_INGEST_URL }}
-          INGEST_API_KEY: ${{ secrets.INGEST_API_KEY }}
-          APPLIER_API_KEY: ${{ secrets.APPLIER_API_KEY }}
-          AUTHENTICJOBS_API_KEY: ${{ secrets.AUTHENTICJOBS_API_KEY }}
-          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
-          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
-          JOOBLE_API_URL: ${{ secrets.JOOBLE_API_URL }}
-          CAREERJET_API_KEY: ${{ secrets.CAREERJET_API_KEY }}
-          CAREERJET_USER_IP: ${{ vars.CAREERJET_USER_IP }}
-          FINDWORK_API_KEY: ${{ secrets.FINDWORK_API_KEY }}
-          REED_API_KEY: ${{ secrets.REED_API_KEY }}
-          JOBSPIPE_API_KEY: ${{ secrets.JOBSPIPE_API_KEY }}
-          TEAMTAILOR_API_KEY: ${{ secrets.TEAMTAILOR_API_KEY }}
+          NEON_INGEST_URL       : ${{ secrets.NEON_INGEST_URL }}
+          INGEST_API_KEY        : ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY       : ${{ secrets.APPLIER_API_KEY }}
+          AUTHENTICJOBS_API_KEY : ${{ secrets.AUTHENTICJOBS_API_KEY }}
+          ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}
+          CAREERJET_API_KEY     : ${{ secrets.CAREERJET_API_KEY }}
+          CAREERJET_USER_IP     : ${{ vars.CAREERJET_USER_IP }}
+          FINDWORK_API_KEY      : ${{ secrets.FINDWORK_API_KEY }}
+          REED_API_KEY          : ${{ secrets.REED_API_KEY }}
+          JOBSPIPE_API_KEY      : ${{ secrets.JOBSPIPE_API_KEY }}
+          TEAMTAILOR_API_KEY    : ${{ secrets.TEAMTAILOR_API_KEY }}
         shell: bash
         run: |
+          mkdir -p artifacts
+          echo "=== Starting OOccupy Ingestion Pipeline ==="
+          set +e
           if [[ "$DRY_RUN" == "true" ]]; then
+            echo "Mode: DRY-RUN (local digest only)"
+            uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER"
+          elif [[ -z "${NEON_INGEST_URL:-}" || -z "${INGEST_API_KEY:-}" ]]; then
+            echo "::warning::NEON_INGEST_URL or INGEST_API_KEY is empty; failing over to DRY-RUN"
             uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER"
           else
+            echo "Mode: LIVE INGESTION"
             uv run python -m ooccupy_engine.pipeline --trigger "$RUN_TRIGGER"
           fi
+          EXIT_CODE=$?
+          set -e
+
+          echo "=== Pipeline Exit Code: $EXIT_CODE ==="
+          echo "=== Artifacts Directory ==="
+          ls -la artifacts/ || true
+
+          if [[ $EXIT_CODE -ne 0 ]]; then
+            echo "::error::Pipeline exited with code $EXIT_CODE"
+            if [[ "$DRY_RUN" != "true" && -n "${NEON_INGEST_URL:-}" && -n "${INGEST_API_KEY:-}" ]]; then
+              echo "=== Failover: Running local dry-run to preserve digest artifacts ==="
+              uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER" || true
+            fi
+            exit $EXIT_CODE
+          fi
+          echo "OK: Pipeline completed successfully"
 
       - name: Upload debug and dry-run artifacts
         if: always()
