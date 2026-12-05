@@ -88,7 +88,7 @@ async function checkAssistantRateLimit(path: string, request: Request): Promise<
   const limit = limits[route] || 60;
   const token = request.headers.get("x-applier-key") || "";
   const bucketHash = createHash("sha256").update(token, "utf8").digest("hex");
-  const rows = await getSql().query<{ request_count: number }>(
+  const rows = await getSql().query(
     `WITH expired AS (
        DELETE FROM assistant_rate_limits WHERE expires_at < NOW() - INTERVAL '1 hour' RETURNING 1
      )
@@ -113,13 +113,13 @@ function safeError(error: unknown): string {
 
 async function readProfile(): Promise<(CandidateProfile & Record<string, unknown>) | null> {
   const sql = getSql();
-  const rows = await sql.query<QueryRow>("SELECT * FROM candidate_profile WHERE id = 1", []);
+  const rows = await sql.query("SELECT * FROM candidate_profile WHERE id = 1", []);
   return (rows[0] as (CandidateProfile & Record<string, unknown>) | undefined) ?? null;
 }
 
 async function readJob(jobId: string): Promise<(JobForMatch & QueryRow) | null> {
   const sql = getSql();
-  const rows = await sql.query<QueryRow>(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id = $1`, [jobId]);
+  const rows = await sql.query(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id = $1`, [jobId]);
   return (rows[0] as (JobForMatch & QueryRow) | undefined) ?? null;
 }
 
@@ -268,7 +268,7 @@ Return JSON with: full_name, headline, email, phone, location, country, linkedin
     const extracted = parseJsonCompletion(output.text);
     const allowed = Object.fromEntries(Object.entries(extracted).filter(([key]) => PROFILE_ALLOWED_FIELDS.has(key)));
     const normalized = profileSchema.parse({ ...allowed, cv_text: resume });
-    const currentRows = await getSql().query<QueryRow>("SELECT * FROM candidate_profile WHERE id=1", []);
+    const currentRows = await getSql().query("SELECT * FROM candidate_profile WHERE id=1", []);
     const current = currentRows[0] || {};
     const merged: Record<string, unknown> = { cv_text: resume };
     for (const field of PROFILE_ALLOWED_FIELDS) {
@@ -278,7 +278,7 @@ Return JSON with: full_name, headline, email, phone, location, country, linkedin
     }
     const profileUpdate = profilePatchStatement(merged)!;
     const hash = createHash("sha256").update(resume).digest("hex");
-    const resumeStatement = getSql().query<{ version: number }>(
+    const resumeStatement = getSql().query(
       `WITH lock_row AS (
          SELECT pg_advisory_xact_lock(75293481)
        ), deactivated AS (
@@ -437,7 +437,7 @@ async function handleDigest(request: Request): Promise<Response> {
   const profile = await readProfile();
   if (!profile) return jsonResponse({ error: "Candidate profile not found" }, 404);
   const profileVersion = Number(profile.profile_version || 1);
-  const jobs = await sql.query<QueryRow>(
+  const jobs = await sql.query(
     `SELECT ${JOB_COLUMNS} FROM jobs j
      WHERE j.created_at >= NOW() - INTERVAL '7 days'
        AND j.status NOT IN ('applied','skipped','archived')
@@ -689,7 +689,7 @@ Return JSON with a documents array; each item must have kind (cover_letter|resum
       const hash = createHash("sha256").update(`${kind}\n${content}`).digest("hex");
       let inserted: Record<string, unknown> | undefined;
       for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
-        const rows = await getSql().query<Record<string, unknown>>(
+        const rows = await getSql().query(
           `WITH next_version AS (
              SELECT COALESCE(MAX(version),0)+1 AS version
              FROM tailored_documents WHERE job_url=$2 AND kind=$5
@@ -727,7 +727,7 @@ async function handleDocumentIngest(request: Request): Promise<Response> {
     const contentHash = createHash("sha256").update(`${parsed.data.kind}\n${parsed.data.content}`).digest("hex");
     let document: QueryRow | undefined;
     for (let attempt = 0; attempt < 5 && !document; attempt += 1) {
-      const rows = await sql.query<QueryRow>(
+      const rows = await sql.query(
         `WITH resolved_job AS (
            INSERT INTO jobs (
              id,title,company,title_norm,company_norm,url,location,is_remote,description,match_score,
@@ -786,7 +786,7 @@ async function handleAnswer(request: Request): Promise<Response> {
   const questionHash = createHash("sha256").update(
     `${parsed.data.question.toLowerCase().replace(/\s+/g, " ").trim()}\n${String(job?.content_hash || "")}`,
   ).digest("hex");
-  const cached = await sql.query<QueryRow>(
+  const cached = await sql.query(
     "SELECT * FROM job_qa WHERE scope=$1 AND kind=$2 AND question_hash=$3 AND profile_version=$4",
     [scope, parsed.data.kind, questionHash, profileVersion],
   );
@@ -857,9 +857,9 @@ async function handleAutofill(request: Request): Promise<Response> {
   const profile = await readProfile();
   if (!profile) return jsonResponse({ error: "Candidate profile not found" }, 404);
   const profileVersion = Number(profile.profile_version || 1);
-  const facts = await sql.query<{ fact_key: string; fact_value: string }>(
+  const facts = (await sql.query(
     "SELECT fact_key,fact_value FROM profile_facts WHERE user_confirmed=TRUE AND sensitive=FALSE ORDER BY fact_key", [],
-  );
+  )) as Array<{ fact_key: string; fact_value: string }>;
   const factMap = new Map(facts.map((fact) => [fact.fact_key.toLowerCase(), fact.fact_value]));
   const suggestions: Array<Record<string, unknown>> = [];
   const unresolved = new Map<string, (typeof parsed.data.fields)[number]>();
@@ -975,7 +975,7 @@ Return JSON: {"suggestions":[{"field_id":string,"value":string|null,"confidence"
     url.hash = "";
     return url.toString();
   })();
-  const rows = await sql.query<{ session_id: string }>(
+  const rows = await sql.query(
     `INSERT INTO autofill_sessions (job_id,page_url,page_title,field_count,suggestions,requires_review,profile_version,auto_submit,expires_at)
      VALUES ($1,$2,$3,$4,$5::jsonb,TRUE,$6,FALSE,NOW()+INTERVAL '90 days') RETURNING session_id`,
     [parsed.data.job_id || null, safePageUrl, parsed.data.page_title || null, parsed.data.fields.length,
@@ -992,7 +992,7 @@ async function handleJobAction(request: Request): Promise<Response> {
   const parsed = jobActionSchema.safeParse(await readJsonBody(request));
   if (!parsed.success) return jsonResponse({ error: "Invalid job action", details: parsed.error.flatten() }, 400);
   const sql = getSql();
-  const rows = await sql.query<QueryRow>(
+  const rows = await sql.query(
     `WITH current_job AS MATERIALIZED (
        SELECT status FROM jobs WHERE id=$1 FOR UPDATE
      ), changed AS (
@@ -1044,7 +1044,7 @@ async function handleApplication(request: Request): Promise<Response> {
   const sql = getSql();
   const job = await readJob(parsed.data.job_id);
   if (!job) {
-    const archived = await sql.query<QueryRow>(
+    const archived = await sql.query(
       `WITH current_application AS MATERIALIZED (
          SELECT * FROM applied_jobs WHERE job_id=$1 FOR UPDATE
        ), changed AS (
@@ -1086,7 +1086,7 @@ async function handleApplication(request: Request): Promise<Response> {
     source_attribution: sourceEnvelope.attribution ?? null,
     description_excerpt: String(job.description).slice(0, 5_000),
   });
-  const rows = await sql.query<QueryRow>(
+  const rows = await sql.query(
     `WITH inserted AS (
        INSERT INTO applied_jobs (job_id,title,company,job_url,apply_url,status,tailored_notes,job_description,source,content_hash,job_snapshot)
        VALUES ($1,$2,$3,$4,(SELECT apply_url FROM jobs WHERE id=$1),$5,$6::jsonb,$7,$8,$9,$11::jsonb)
@@ -1128,7 +1128,7 @@ async function handleSavedRemoval(request: Request): Promise<Response> {
   const path = new URL(request.url).pathname.replace(/\/+$/, "");
   const jobId = path.split("/").pop() || "";
   if (!/^[a-f0-9]{32}$/.test(jobId)) return jsonResponse({ error: "Invalid job_id" }, 400);
-  const rows = await getSql().query<{ job_id: string }>(
+  const rows = await getSql().query(
     "DELETE FROM saved_jobs WHERE job_id=$1 RETURNING job_id", [jobId],
   );
   if (!rows[0]) return jsonResponse({ error: "Saved job not found" }, 404);
@@ -1152,7 +1152,7 @@ async function handleJobs(request: Request): Promise<Response> {
     conditions.push(`search_document @@ websearch_to_tsquery('english',$${values.length})`);
   }
   const where = conditions.join(" AND ");
-  const totalRows = await getSql().query<{ total: number }>(`SELECT COUNT(*)::integer AS total FROM jobs WHERE ${where}`, values);
+  const totalRows = await getSql().query(`SELECT COUNT(*)::integer AS total FROM jobs WHERE ${where}`, values);
   values.push(limit, offset);
   const jobs = await getSql().query(
     `SELECT id,title,company,url,apply_url,location,is_remote,remote_type,salary_min,salary_max,
@@ -1181,7 +1181,7 @@ async function handleDigestHistory(request: Request): Promise<Response> {
 }
 
 async function handleAssistantOverview(): Promise<Response> {
-  const rows = await getSql().query<QueryRow>(
+  const rows = await getSql().query(
     `SELECT
        (SELECT profile_version FROM candidate_profile WHERE id=1) AS profile_version,
        (SELECT COUNT(*)::integer FROM jobs WHERE created_at >= NOW()-INTERVAL '7 days') AS active_jobs,

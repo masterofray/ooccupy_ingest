@@ -11,12 +11,12 @@ __________________________________________
 */
 
 
-import { neon } from "@neondatabase/serverless";
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 
-let sqlClient: ReturnType<typeof neon> | undefined;
+let sqlClient: NeonQueryFunction<false, false> | undefined;
 
 /** Lazily initialize the required Neon serverless SQL client. */
-export function getSql(): ReturnType<typeof neon> {
+export function getSql(): NeonQueryFunction<false, false> {
   if (!sqlClient) {
     const databaseUrl = process.env.DATABASE_URL;
     if (!databaseUrl) throw new Error("DATABASE_URL is not available in this Neon Function");

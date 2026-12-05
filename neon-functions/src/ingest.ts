@@ -86,7 +86,7 @@ export async function postIngest(request: Request): Promise<Response> {
 
   try {
     const sql = getSql();
-    const previous = await sql.query<MetricRow>(
+    const previous = await sql.query(
       `SELECT run_id,request_hash,received_count,inserted_count,updated_count,skipped_duplicates,
               skipped_applied,deleted_expired,maintenance_deleted_count,dead_letters_written,
               failed_count,observations_recorded
@@ -132,7 +132,7 @@ export async function postIngest(request: Request): Promise<Response> {
       jobs.map((job) => job.remote_type),
     ];
 
-    const ingestStatement = sql.query<MetricRow>(
+    const ingestStatement = sql.query(
       `WITH incoming AS (
          SELECT * FROM UNNEST(
            $1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],
