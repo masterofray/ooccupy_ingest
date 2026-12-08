@@ -219,6 +219,13 @@ class NeonIngestionClient:
                 if response.status_code < 500 and response.status_code != 429:
                     return response
 
+                # Surface the server's own error body (e.g. {"error":..., "sqlstate":...}).
+                # It is our own JSON and never contains credentials.
+                logger.warning(
+                    "Neon returned an error response",
+                    extra={"target": target_label, "path": path,
+                           "status": response.status_code, "body": response.text[:300]})
+
                 # Trigger HTTPStatusError for 429 or 5xx.
                 response.raise_for_status()
                 return response

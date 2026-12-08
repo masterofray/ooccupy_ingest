@@ -550,6 +550,7 @@ async def run_pipeline(
 
         ingestion_metrics: list[dict[str, Any]] = list()
         assistant_digest : dict[str, Any] | None = None  # noqa: E203, E221
+        ingest_failed    : bool                  = False  # noqa: E203, E221
 
         if dry_run:
             logger.info(
@@ -574,6 +575,7 @@ async def run_pipeline(
                 safe_error = redact_secrets(str(exc))
                 logger.exception("Neon job ingestion failed; local artifacts preserved", extra={"error": safe_error})
                 errors.append({"source": "neon-ingest", "error": safe_error})
+                ingest_failed = True
 
             if run_assistant and settings.applier_api_key:
                 try:
@@ -615,6 +617,7 @@ async def run_pipeline(
             "ingested"                     : sum(int(item.get("inserted", 0)) for item in ingestion_metrics),          # noqa: E203
             "server_skipped_duplicates"    : sum(int(item.get("skipped_duplicates", 0)) for item in ingestion_metrics), # noqa: E203
             "source_errors"                : len(errors),                                                              # noqa: E203
+            "ingest_failed"                : ingest_failed,                                                            # noqa: E203
             "assistant_digest_id"          : assistant_digest.get("digest_id") if assistant_digest else None,          # noqa: E203
             "assistant_jobs_evaluated"     : assistant_digest.get("jobs_evaluated") if assistant_digest else None,     # noqa: E203
             "duration_ms"                  : duration_ms,                                                              # noqa: E203
@@ -649,6 +652,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     logger.info("Pipeline summary", extra=summary)
+    if summary.get("ingest_failed"):
+        # A live run that could not write to Neon must never look green in GitHub Actions.
+        logger.error("Neon ingestion failed; failing the run so the problem is visible")
+        return 1
     effective_sources = max(1, summary["sources_enabled"] - summary.get("sources_quarantined", 0))
     return 0 if summary["source_errors"] < effective_sources else 1
 

@@ -95,7 +95,6 @@ jobs:
       - name: Deploy neon-functions to preview branch
         env:
           NEON_API_KEY:          ${{ secrets.NEON_API_KEY }}
-          NEON_DATABASE_URL:     ${{ secrets.NEON_DATABASE_URL }}
           NEON_PROJECT_ID:       ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
           INGEST_API_KEY:        ${{ secrets.INGEST_API_KEY }}
           APPLIER_API_KEY:       ${{ secrets.APPLIER_API_KEY }}
@@ -178,7 +177,6 @@ jobs:
       - name: Deploy to Neon
         env:
           NEON_API_KEY:          ${{ secrets.NEON_API_KEY }}
-          NEON_DATABASE_URL:     ${{ secrets.NEON_DATABASE_URL }}
           NEON_PROJECT_ID:       ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
           INGEST_API_KEY:        ${{ secrets.INGEST_API_KEY }}
           APPLIER_API_KEY:       ${{ secrets.APPLIER_API_KEY }}
@@ -216,7 +214,7 @@ jobs:
 
           # ---[SEMENTARA] Simpan URL fungsi ke file---
           mkdir -p ../artifacts
-          FN_JSON="$(neon functions get jobingest --project-id "$NEON_PROJECT_ID" --output json 2>/dev/null || true)"
+          FN_JSON="$(neon functions get jobingest --project-id "$NEON_PROJECT_ID" --output json)"
           FN_URL="$(echo "$FN_JSON" | jq -r '.invocation_url // .url // empty')"
           {
             echo "NEON_INGEST_URL=${FN_URL%/}"
@@ -298,7 +296,7 @@ jobs:
           elif [[ -n "${NEON_API_KEY:-}" && -n "${NEON_PROJECT_ID:-}" ]]; then
             echo "Fetching function URL for 'jobingest' via Neon CLI..."
             npm install -g neon@latest --silent
-            FN_JSON="$(neon functions get jobingest --project-id "$NEON_PROJECT_ID" --output json 2>/dev/null || true)"
+            FN_JSON="$(neon functions get jobingest --project-id "$NEON_PROJECT_ID" --output json)"
             FN_URL="$(echo "$FN_JSON" | jq -r '.invocation_url // .url // empty')"
             if [[ -n "$FN_URL" ]]; then
               echo "::add-mask::$FN_URL"
@@ -309,8 +307,12 @@ jobs:
                 echo "NEON_INGEST_ENDPOINT=${FN_URL%/}/ingest"
               } > artifacts/neon-ingest-url.txt
               echo "OK: Resolved NEON_INGEST_URL from Neon CLI (saved to artifacts/neon-ingest-url.txt)"
+              echo "=== Health-check Neon Function (GET /) ==="
+              curl -fsS -w "\nHTTP_STATUS:%{http_code}\n" "${FN_URL%/}/" || echo "::warning::Health-check GET / failed"
             else
-              echo "::warning::Could not resolve invocation_url for 'jobingest' from Neon CLI"
+              echo "::error::Could not resolve invocation_url for 'jobingest' from Neon CLI"
+              echo "$FN_JSON"
+              exit 1
             fi
           else
             echo "::warning::NEON_INGEST_URL secret not set and NEON_API_KEY/NEON_PROJECT_ID missing"
@@ -320,7 +322,6 @@ jobs:
         env:
           INGEST_API_KEY        : ${{ secrets.INGEST_API_KEY }}
           APPLIER_API_KEY       : ${{ secrets.APPLIER_API_KEY }}
-          NEON_DATABASE_URL     : ${{ secrets.NEON_DATABASE_URL }}
           AUTHENTICJOBS_API_KEY : ${{ secrets.AUTHENTICJOBS_API_KEY }}
           ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}

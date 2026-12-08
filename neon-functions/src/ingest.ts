@@ -164,21 +164,26 @@ export async function postIngest(request: Request): Promise<Response> {
            AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.id=expired.id)
          RETURNING expired.id
        ),
+       expired_observations AS (
+         DELETE FROM job_observations WHERE observed_at < NOW() - INTERVAL '90 days' RETURNING 1
+       ),
+       expired_dead_letters AS (
+         DELETE FROM ingestion_dead_letters
+         WHERE resolved_at IS NOT NULL AND created_at < NOW() - INTERVAL '90 days' RETURNING 1
+       ),
+       expired_ai_events AS (
+         DELETE FROM ai_provider_events WHERE created_at < NOW() - INTERVAL '90 days' RETURNING 1
+       ),
+       expired_notifications AS (
+         DELETE FROM notification_events WHERE created_at < NOW() - INTERVAL '180 days' RETURNING 1
+       ),
+       expired_autofill AS (
+         DELETE FROM autofill_sessions WHERE expires_at < NOW() RETURNING 1
+       ),
+       expired_rate_limits AS (
+         DELETE FROM assistant_rate_limits WHERE expires_at < NOW() - INTERVAL '1 hour' RETURNING 1
+       ),
        maintenance AS (
-         WITH expired_observations AS (
-           DELETE FROM job_observations WHERE observed_at < NOW() - INTERVAL '90 days' RETURNING 1
-         ), expired_dead_letters AS (
-           DELETE FROM ingestion_dead_letters
-           WHERE resolved_at IS NOT NULL AND created_at < NOW() - INTERVAL '90 days' RETURNING 1
-         ), expired_ai_events AS (
-           DELETE FROM ai_provider_events WHERE created_at < NOW() - INTERVAL '90 days' RETURNING 1
-         ), expired_notifications AS (
-           DELETE FROM notification_events WHERE created_at < NOW() - INTERVAL '180 days' RETURNING 1
-         ), expired_autofill AS (
-           DELETE FROM autofill_sessions WHERE expires_at < NOW() RETURNING 1
-         ), expired_rate_limits AS (
-           DELETE FROM assistant_rate_limits WHERE expires_at < NOW() - INTERVAL '1 hour' RETURNING 1
-         )
          SELECT (
            (SELECT COUNT(*) FROM expired_observations) +
            (SELECT COUNT(*) FROM expired_dead_letters) +
@@ -494,6 +499,7 @@ export async function postIngest(request: Request): Promise<Response> {
       ? String((error as { code: unknown }).code)
       : "unknown";
     console.error("ingest transaction failed", { code, idempotency_key_prefix: idempotencyKey.slice(0, 8) });
-    return jsonResponse({ error: "Ingestion transaction failed", retryable: true }, 500);
+    const retryable = ["40001", "40P01"].includes(code) || code.startsWith("08") || code.startsWith("57");
+    return jsonResponse({ error: "Ingestion transaction failed", sqlstate: code, retryable }, 500);
   }
 }
