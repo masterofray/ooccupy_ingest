@@ -95,6 +95,7 @@ jobs:
       - name: Deploy neon-functions to preview branch
         env:
           NEON_API_KEY:          ${{ secrets.NEON_API_KEY }}
+          NEON_DATABASE_URL:     ${{ secrets.NEON_DATABASE_URL }}
           NEON_PROJECT_ID:       ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
           INGEST_API_KEY:        ${{ secrets.INGEST_API_KEY }}
           APPLIER_API_KEY:       ${{ secrets.APPLIER_API_KEY }}
@@ -177,6 +178,7 @@ jobs:
       - name: Deploy to Neon
         env:
           NEON_API_KEY:          ${{ secrets.NEON_API_KEY }}
+          NEON_DATABASE_URL:     ${{ secrets.NEON_DATABASE_URL }}
           NEON_PROJECT_ID:       ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
           INGEST_API_KEY:        ${{ secrets.INGEST_API_KEY }}
           APPLIER_API_KEY:       ${{ secrets.APPLIER_API_KEY }}
@@ -318,6 +320,7 @@ jobs:
         env:
           INGEST_API_KEY        : ${{ secrets.INGEST_API_KEY }}
           APPLIER_API_KEY       : ${{ secrets.APPLIER_API_KEY }}
+          NEON_DATABASE_URL     : ${{ secrets.NEON_DATABASE_URL }}
           AUTHENTICJOBS_API_KEY : ${{ secrets.AUTHENTICJOBS_API_KEY }}
           ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
