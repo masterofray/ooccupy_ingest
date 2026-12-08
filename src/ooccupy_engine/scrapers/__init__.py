@@ -24,18 +24,14 @@ from importlib import import_module
 from .base     import RecentKey
 from ..configs import logger
 
-__all__ = [# Main scraper class
-           "RssJsonScraper",
-           # Public parsers
+__all__ = ["RssJsonScraper",
            "parse_json_jobs",
            "parse_rss",
-           # Stable helpers that external code may import
            "_source_metadata",
            "_source_attribution_meta",
            "_record",
            "_auth_for_source",
            "_has_recent_key",
-           # Low-level parse utilities
            "_string",
            "_iso_date",
            "_lookup",
@@ -48,25 +44,25 @@ __all__ = [# Main scraper class
            "_parse_with_field_map"]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "RssJsonScraper":               (".rss_json", "RssJsonScraper"),
-    "parse_json_jobs":              (".rss_json", "parse_json_jobs"),
-    "parse_rss":                    (".rss_json", "parse_rss"),
-    "_source_metadata":             (".rss_json", "_source_metadata"),
-    "_source_attribution_meta":     (".rss_json", "_source_attribution_meta"),
-    "_record":                      (".rss_json", "_record"),
-    "_auth_for_source":             (".rss_json", "_auth_for_source"),
-    "_has_recent_key":              (".rss_json", "_has_recent_key"),
-    "_string":                      (".rss_json", "_string"),
-    "_iso_date":                    (".rss_json", "_iso_date"),
-    "_lookup":                      (".rss_json", "_lookup"),
-    "_rows":                        (".rss_json", "_rows"),
-    "_display":                     (".rss_json", "_display"),
-    "_salary_text":                 (".rss_json", "_salary_text"),
-    "_rss_published":               (".rss_json", "_rss_published"),
-    "_extract_company_from_title":  (".rss_json", "_extract_company_from_title"),
-    "_parse_hn_jobs":               (".rss_json", "_parse_hn_jobs"),
-    "_parse_with_field_map":        (".rss_json", "_parse_with_field_map"),
-}
+    "RssJsonScraper":           (".rss_json", "RssJsonScraper"),
+    "parse_json_jobs":          (".rss_json", "parse_json_jobs"),
+    "parse_rss":                (".rss_json", "parse_rss"),
+    "_source_metadata":         (".rss_json", "_source_metadata"),
+    "_source_attribution_meta": (".rss_json", "_source_attribution_meta"),
+    "_record":                  (".rss_json", "_record"),
+    "_auth_for_source":         (".rss_json", "_auth_for_source"),
+    "_has_recent_key":          (".rss_json", "_has_recent_key"),
+    "_string":                  (".rss_json", "_string"),
+    "_iso_date":                (".rss_json", "_iso_date"),
+    "_lookup":                  (".rss_json", "_lookup"),
+    "_rows":                    (".rss_json", "_rows"),
+    "_display":                 (".rss_json", "_display"),
+    "_salary_text":             (".rss_json", "_salary_text"),
+    "_rss_published":           (".rss_json", "_rss_published"),
+    "_extract_company_from_title": (".rss_json", "_extract_company_from_title"),
+    "_parse_hn_jobs":              (".rss_json", "_parse_hn_jobs"),
+    "_parse_with_field_map":       (".rss_json", "_parse_with_field_map"),
+    }
 
 
 def __getattr__(name: str) -> Any:
@@ -82,7 +78,6 @@ def __getattr__(name: str) -> Any:
         logger.debug("scrapers.__init__: lazily resolved %r from %s", name, module_path)
         return value
     except Exception as exc:
-        # Failover: log clearly, then re-raise so caller knows import failed.
         logger.debug("scrapers.__init__: failed to resolve %r from %s: %s",
                      name, module_path, exc)
         raise

@@ -3,6 +3,21 @@ name: Job ingestion pipeline
 on:
   schedule:
     - cron: "17 */4 * * *"
+  push:
+    branches:
+      - master
+    paths:
+      - "neon-functions/**"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "neon-functions/**"
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - closed
   workflow_dispatch:
     inputs:
       dry_run:
@@ -10,22 +25,228 @@ on:
         required: false
         type: boolean
         default: false
+      deploy_functions:
+        description: "Deploy ./neon-functions to Neon before running pipeline"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
-  group: job-ingest-pipeline
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  setup_branch:
+    name: Setup PR branch name
+    if: github.event_name == 'pull_request'
+    outputs:
+      branch: ${{ steps.branch_name.outputs.current_branch }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get branch name
+        id: branch_name
+        uses: tj-actions/branch-names@v8
+
+  preview_neon_functions:
+    name: Create Neon preview branch & deploy functions
+    needs: setup_branch
+    if: |
+      github.event_name == 'pull_request' && (
+        github.event.action == 'opened' ||
+        github.event.action == 'reopened' ||
+        github.event.action == 'synchronize'
+      )
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./neon-functions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Get branch expiration date (14 days)
+        run: echo "EXPIRES_AT=$(date -u --date '+14 days' +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+
+      - name: Create Neon Branch
+        id: create_neon_branch
+        uses: neondatabase/create-branch-action@v6
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
+          branch_name: preview/pr-${{ github.event.number }}-${{ needs.setup_branch.outputs.branch }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+          expires_at: ${{ env.EXPIRES_AT }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Neon CLI & function dependencies
+        run: |
+          npm install -g neon@latest
+          npm install
+
+      - name: Typecheck & test neon-functions
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Deploy neon-functions to preview branch
+        env:
+          NEON_API_KEY:          ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID:       ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
+          INGEST_API_KEY:        ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY:       ${{ secrets.APPLIER_API_KEY }}
+          AI_PROVIDER_ORDER:     ${{ vars.AI_PROVIDER_ORDER }}
+          OPENROUTER_API_KEY:    ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL:      ${{ vars.OPENROUTER_MODEL }}
+          GEMINI_API_KEY:        ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL:          ${{ vars.GEMINI_MODEL }}
+          XAI_API_KEY:           ${{ secrets.XAI_API_KEY }}
+          XAI_MODEL:             ${{ vars.XAI_MODEL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_MODEL:      ${{ vars.CLOUDFLARE_MODEL }}
+          COLAB_API_URL:         ${{ vars.COLAB_API_URL }}
+          COLAB_API_KEY:         ${{ secrets.COLAB_API_KEY }}
+          COLAB_MODEL:           ${{ vars.COLAB_MODEL }}
+          KAGGLE_API_URL:        ${{ vars.KAGGLE_API_URL }}
+          KAGGLE_API_KEY:        ${{ secrets.KAGGLE_API_KEY }}
+          KAGGLE_MODEL:          ${{ vars.KAGGLE_MODEL }}
+          AI_TIMEOUT_MS:         ${{ vars.AI_TIMEOUT_MS }}
+          DIGEST_AI_LIMIT:       ${{ vars.DIGEST_AI_LIMIT }}
+          DIGEST_AI_CONCURRENCY: ${{ vars.DIGEST_AI_CONCURRENCY }}
+          TELEGRAM_BOT_TOKEN:    ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:      ${{ secrets.TELEGRAM_CHAT_ID }}
+          FRONTEND_URL:          ${{ vars.FRONTEND_URL }}
+        run: |
+          if [[ -z "${NEON_API_KEY:-}" || -z "${NEON_PROJECT_ID:-}" ]]; then
+            echo "::error::NEON_API_KEY or NEON_PROJECT_ID is not set"
+            exit 1
+          fi
+          BRANCH="preview/pr-${{ github.event.number }}-${{ needs.setup_branch.outputs.branch }}"
+          neon deploy \
+            --project-id "$NEON_PROJECT_ID" \
+            --branch "$BRANCH" \
+            --yes \
+            --no-env-pull
+          neon functions get jobingest --project-id "$NEON_PROJECT_ID" --branch "$BRANCH"
+
+  delete_neon_branch:
+    name: Delete Neon preview branch
+    needs: setup_branch
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete Neon Branch
+        uses: neondatabase/delete-branch-action@v3
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
+          branch: preview/pr-${{ github.event.number }}-${{ needs.setup_branch.outputs.branch }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+
+  deploy_neon_functions:
+    name: Deploy Neon Functions (production)
+    if: |
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_functions)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./neon-functions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Neon CLI & function dependencies
+        run: |
+          npm install -g neon@latest
+          npm install
+
+      - name: Typecheck & test neon-functions
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Deploy to Neon
+        env:
+          NEON_API_KEY:          ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID:       ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
+          INGEST_API_KEY:        ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY:       ${{ secrets.APPLIER_API_KEY }}
+          AI_PROVIDER_ORDER:     ${{ vars.AI_PROVIDER_ORDER }}
+          OPENROUTER_API_KEY:    ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL:      ${{ vars.OPENROUTER_MODEL }}
+          GEMINI_API_KEY:        ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL:          ${{ vars.GEMINI_MODEL }}
+          XAI_API_KEY:           ${{ secrets.XAI_API_KEY }}
+          XAI_MODEL:             ${{ vars.XAI_MODEL }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_MODEL:      ${{ vars.CLOUDFLARE_MODEL }}
+          COLAB_API_URL:         ${{ vars.COLAB_API_URL }}
+          COLAB_API_KEY:         ${{ secrets.COLAB_API_KEY }}
+          COLAB_MODEL:           ${{ vars.COLAB_MODEL }}
+          KAGGLE_API_URL:        ${{ vars.KAGGLE_API_URL }}
+          KAGGLE_API_KEY:        ${{ secrets.KAGGLE_API_KEY }}
+          KAGGLE_MODEL:          ${{ vars.KAGGLE_MODEL }}
+          AI_TIMEOUT_MS:         ${{ vars.AI_TIMEOUT_MS }}
+          DIGEST_AI_LIMIT:       ${{ vars.DIGEST_AI_LIMIT }}
+          DIGEST_AI_CONCURRENCY: ${{ vars.DIGEST_AI_CONCURRENCY }}
+          TELEGRAM_BOT_TOKEN:    ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:      ${{ secrets.TELEGRAM_CHAT_ID }}
+          FRONTEND_URL:          ${{ vars.FRONTEND_URL }}
+        run: |
+          if [[ -z "${NEON_API_KEY:-}" || -z "${NEON_PROJECT_ID:-}" ]]; then
+            echo "::error::NEON_API_KEY or NEON_PROJECT_ID is not set"
+            exit 1
+          fi
+          neon deploy \
+            --project-id "$NEON_PROJECT_ID" \
+            --yes \
+            --no-env-pull
+
+          # ---[SEMENTARA] Simpan URL fungsi ke file---
+          mkdir -p ../artifacts
+          FN_JSON="$(neon functions get jobingest --project-id "$NEON_PROJECT_ID" --output json 2>/dev/null || true)"
+          FN_URL="$(echo "$FN_JSON" | jq -r '.invocation_url // .url // empty')"
+          {
+            echo "NEON_INGEST_URL=${FN_URL%/}"
+            echo "NEON_INGEST_ENDPOINT=${FN_URL%/}/ingest"
+          } > ../artifacts/neon-ingest-url.txt
+
+      - name: Upload NEON_INGEST_URL artifact (temporary)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-ingest-url-${{ github.run_id }}
+          path: artifacts/neon-ingest-url.txt
+          if-no-files-found: ignore
+          retention-days: 1
+
   ingest:
+    name: Run ingestion pipeline
+    needs: [deploy_neon_functions]
+    if: |
+      always() &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      (needs.deploy_neon_functions.result == 'success' || needs.deploy_neon_functions.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
       RUN_TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
       LOG_LEVEL: INFO
+      PYTHONPATH: src
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,45 +259,142 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v4
         with:
-          enable-cache: true
+          enable-cache: false
 
       - name: Install Chrome
+        continue-on-error: true
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: stable
           install-dependencies: true
 
       - name: Install matching ChromeDriver
+        continue-on-error: true
         uses: nanasess/setup-chromedriver@v2
 
       - name: Resolve Python lockfile
-        run: uv lock
+        run: |
+          echo "=== Resolving uv.lock ==="
+          uv lock
+          echo "OK: uv.lock resolved"
 
       - name: Install Python dependencies
-        run: uv sync --frozen
+        run: |
+          echo "=== Installing Python dependencies ==="
+          uv sync --frozen
+          echo "OK: Dependencies synced"
+
+      - name: Resolve NEON_INGEST_URL automatically from Neon CLI
+        env:
+          NEON_INGEST_URL_SECRET: ${{ secrets.NEON_INGEST_URL }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID }}
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          if [[ -n "${NEON_INGEST_URL_SECRET:-}" ]]; then
+            echo "NEON_INGEST_URL=$NEON_INGEST_URL_SECRET" >> "$GITHUB_ENV"
+            echo "OK: Using NEON_INGEST_URL from GitHub Secrets"
+          elif [[ -n "${NEON_API_KEY:-}" && -n "${NEON_PROJECT_ID:-}" ]]; then
+            echo "Fetching function URL for 'jobingest' via Neon CLI..."
+            npm install -g neon@latest --silent
+            FN_JSON="$(neon functions get jobingest --project-id "$NEON_PROJECT_ID" --output json 2>/dev/null || true)"
+            FN_URL="$(echo "$FN_JSON" | jq -r '.invocation_url // .url // empty')"
+            if [[ -n "$FN_URL" ]]; then
+              echo "::add-mask::$FN_URL"
+              echo "NEON_INGEST_URL=${FN_URL%/}" >> "$GITHUB_ENV"
+              # [SEMENTARA] Simpan URL ke artifacts untuk diunduh dari GitHub Actions
+              {
+                echo "NEON_INGEST_URL=${FN_URL%/}"
+                echo "NEON_INGEST_ENDPOINT=${FN_URL%/}/ingest"
+              } > artifacts/neon-ingest-url.txt
+              echo "OK: Resolved NEON_INGEST_URL from Neon CLI (saved to artifacts/neon-ingest-url.txt)"
+            else
+              echo "::warning::Could not resolve invocation_url for 'jobingest' from Neon CLI"
+            fi
+          else
+            echo "::warning::NEON_INGEST_URL secret not set and NEON_API_KEY/NEON_PROJECT_ID missing"
+          fi
+
+      - name: Debug environment and configuration
+        env:
+          INGEST_API_KEY        : ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY       : ${{ secrets.APPLIER_API_KEY }}
+          AUTHENTICJOBS_API_KEY : ${{ secrets.AUTHENTICJOBS_API_KEY }}
+          ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}
+          CAREERJET_API_KEY     : ${{ secrets.CAREERJET_API_KEY }}
+          CAREERJET_USER_IP     : ${{ vars.CAREERJET_USER_IP }}
+          FINDWORK_API_KEY      : ${{ secrets.FINDWORK_API_KEY }}
+          REED_API_KEY          : ${{ secrets.REED_API_KEY }}
+          JOBSPIPE_API_KEY      : ${{ secrets.JOBSPIPE_API_KEY }}
+          TEAMTAILOR_API_KEY    : ${{ secrets.TEAMTAILOR_API_KEY }}
+        shell: bash
+        run: |
+          echo "=== Pipeline Debug Info ==="
+          echo "Event       : ${{ github.event_name }}"
+          echo "RUN_TRIGGER : $RUN_TRIGGER"
+          echo "DRY_RUN     : $DRY_RUN"
+          echo "LOG_LEVEL   : $LOG_LEVEL"
+          echo "PYTHONPATH  : $PYTHONPATH"
+          echo "Python      : $(uv run python --version)"
+          echo "Chrome      : $(google-chrome --version 2>/dev/null || echo 'not available')"
+          echo "ChromeDriver: $(chromedriver --version 2>/dev/null || echo 'not available')"
+          echo "=== Secrets Presence Check (values redacted) ==="
+          for var in NEON_INGEST_URL INGEST_API_KEY APPLIER_API_KEY AUTHENTICJOBS_API_KEY ADZUNA_APP_ID ADZUNA_APP_KEY JOOBLE_API_URL CAREERJET_API_KEY CAREERJET_USER_IP FINDWORK_API_KEY REED_API_KEY JOBSPIPE_API_KEY TEAMTAILOR_API_KEY; do
+            if [[ -n "${!var:-}" ]]; then
+              echo "  $var: [SET]"
+            else
+              echo "  $var: [EMPTY]"
+            fi
+          done
 
       - name: Run scraping and ingestion pipeline
         env:
-          NEON_INGEST_URL: ${{ secrets.NEON_INGEST_URL }}
-          INGEST_API_KEY: ${{ secrets.INGEST_API_KEY }}
-          APPLIER_API_KEY: ${{ secrets.APPLIER_API_KEY }}
-          AUTHENTICJOBS_API_KEY: ${{ secrets.AUTHENTICJOBS_API_KEY }}
-          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
-          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
-          JOOBLE_API_URL: ${{ secrets.JOOBLE_API_URL }}
-          CAREERJET_API_KEY: ${{ secrets.CAREERJET_API_KEY }}
-          CAREERJET_USER_IP: ${{ vars.CAREERJET_USER_IP }}
-          FINDWORK_API_KEY: ${{ secrets.FINDWORK_API_KEY }}
-          REED_API_KEY: ${{ secrets.REED_API_KEY }}
-          JOBSPIPE_API_KEY: ${{ secrets.JOBSPIPE_API_KEY }}
-          TEAMTAILOR_API_KEY: ${{ secrets.TEAMTAILOR_API_KEY }}
+          INGEST_API_KEY        : ${{ secrets.INGEST_API_KEY }}
+          APPLIER_API_KEY       : ${{ secrets.APPLIER_API_KEY }}
+          AUTHENTICJOBS_API_KEY : ${{ secrets.AUTHENTICJOBS_API_KEY }}
+          ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
+          JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}
+          CAREERJET_API_KEY     : ${{ secrets.CAREERJET_API_KEY }}
+          CAREERJET_USER_IP     : ${{ vars.CAREERJET_USER_IP }}
+          FINDWORK_API_KEY      : ${{ secrets.FINDWORK_API_KEY }}
+          REED_API_KEY          : ${{ secrets.REED_API_KEY }}
+          JOBSPIPE_API_KEY      : ${{ secrets.JOBSPIPE_API_KEY }}
+          TEAMTAILOR_API_KEY    : ${{ secrets.TEAMTAILOR_API_KEY }}
         shell: bash
         run: |
+          mkdir -p artifacts
+          echo "=== Starting OOccupy Ingestion Pipeline ==="
+          set +e
           if [[ "$DRY_RUN" == "true" ]]; then
+            echo "Mode: DRY-RUN (local digest only)"
+            uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER"
+          elif [[ -z "${NEON_INGEST_URL:-}" || -z "${INGEST_API_KEY:-}" ]]; then
+            echo "::warning::NEON_INGEST_URL or INGEST_API_KEY is empty; failing over to DRY-RUN"
             uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER"
           else
+            echo "Mode: LIVE INGESTION"
             uv run python -m ooccupy_engine.pipeline --trigger "$RUN_TRIGGER"
           fi
+          EXIT_CODE=$?
+          set -e
+
+          echo "=== Pipeline Exit Code: $EXIT_CODE ==="
+          echo "=== Artifacts Directory ==="
+          ls -la artifacts/ || true
+
+          if [[ $EXIT_CODE -ne 0 ]]; then
+            echo "::error::Pipeline exited with code $EXIT_CODE"
+            if [[ "$DRY_RUN" != "true" && -n "${NEON_INGEST_URL:-}" && -n "${INGEST_API_KEY:-}" ]]; then
+              echo "=== Failover: Running local dry-run to preserve digest artifacts ==="
+              uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER" || true
+            fi
+            exit $EXIT_CODE
+          fi
+          echo "OK: Pipeline completed successfully"
 
       - name: Upload debug and dry-run artifacts
         if: always()
