@@ -86,6 +86,7 @@ class NeonIngestionClient:
         # Normalize base URL and clamp batch/retry limits
         # to safe operational bounds.
         self.base_url   = base_url.strip().rstrip("/") + "/"
+        self.last_failed_batches : list[str] = list()
         self.chunk_size = max(1, min(100, int(chunk_size)))
         self.retries    = max(0, min(3, int(retries)))
 
@@ -141,6 +142,48 @@ class NeonIngestionClient:
         if isinstance(assistant_api_key, str) and assistant_api_key.strip():
             headers["X-Applier-Key"] = assistant_api_key.strip()
         return headers
+
+    @staticmethod
+    def _conform_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        """Clamp a job payload to the server contract (zod + Postgres column limits).
+
+        Python accepts values the backend rejects, e.g. salaries above INTEGER range
+        (IDR/KRW ranges), overlong tags or labels. Dropping an unusable optional value is
+        better than losing the entire job, so out-of-range optionals become None.
+        """
+        int32_max = 2_147_483_647
+        safe_int  = 9_007_199_254_740_991
+        out       = dict(payload)
+
+        for key in ("salary_min", "salary_max"):
+            value = out.get(key)
+            if isinstance(value, (int, float)) and (value < 0 or value > int32_max):
+                out["salary_min"] = out["salary_max"] = None
+                out["salary_raw"] = out.get("salary_raw")
+                break
+        lo, hi = out.get("salary_min"), out.get("salary_max")
+        if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and hi < lo:
+            out["salary_min"], out["salary_max"] = hi, lo
+        for key in ("salary_min_annualized", "salary_max_annualized"):
+            value = out.get(key)
+            if isinstance(value, (int, float)) and (value < 0 or value > safe_int):
+                out["salary_min_annualized"] = out["salary_max_annualized"] = None
+                break
+
+        limits = {"salary_raw": 500, "salary_currency": 8, "employment_type": 32, "seniority": 32,
+                  "title": 500, "company": 300, "location": 500, "description": 40_000, "source": 100}
+        for key, limit in limits.items():
+            value = out.get(key)
+            if isinstance(value, str) and len(value) > limit:
+                out[key] = value[:limit]
+
+        tags = out.get("tags")
+        if isinstance(tags, list):
+            out["tags"] = [str(tag).strip()[:80] for tag in tags if str(tag).strip()][:50]
+        flags = out.get("quality_flags")
+        if isinstance(flags, list):
+            out["quality_flags"] = [str(flag).strip()[:80] for flag in flags if str(flag).strip()][:40]
+        return out
 
     @staticmethod
     def _endpoint(base: str, path: str) -> str:
@@ -217,6 +260,11 @@ class NeonIngestionClient:
                 # Return immediately on 2xx success or
                 # non-retryable 4xx client errors.
                 if response.status_code < 500 and response.status_code != 429:
+                    if response.status_code >= 400:
+                        logger.warning(
+                            "Neon rejected request",
+                            extra={"target": target_label, "path": path,
+                                   "status": response.status_code, "body": response.text[:800]})
                     return response
 
                 # Surface the server's own error body (e.g. {"error":..., "sqlstate":...}).
@@ -422,6 +470,8 @@ class NeonIngestionClient:
                      for start in range(0, len(materialized), self.chunk_size)] or [list()]
         responses : list[dict[str, Any]] = list()
 
+        self.last_failed_batches = list()
+
         for index, chunk in enumerate(chunks, start=1):
             # Generate one UUID per chunk so retries and
             # failovers never insert duplicate jobs.
@@ -431,17 +481,30 @@ class NeonIngestionClient:
             # on the first batch to avoid double-counting.
             payload = {
                 "run_trigger"    : run_trigger,
-                "jobs"           : [job.to_payload() for job in chunk],
+                "jobs"           : [self._conform_payload(job.to_payload()) for job in chunk],
                 "source_metrics" : metrics if index == 1 else list(),
                 "source_errors"  : errors if index == 1 else list()}
-            response = await self._request(
-                       "POST",
-                       "ingest",
-                       json    = payload,
-                       headers = {"Idempotency-Key": idempotency_key})
-            response.raise_for_status()
+            try:
+                response = await self._request(
+                           "POST",
+                           "ingest",
+                           json    = payload,
+                           headers = {"Idempotency-Key": idempotency_key})
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                # One bad batch must not discard the remaining batches.
+                self.last_failed_batches.append(f"batch {index}/{len(chunks)}: {type(exc).__name__}")
+                logger.error(
+                    "Neon ingestion batch failed; continuing with remaining batches",
+                    extra={"batch": index, "batches": len(chunks), "error": str(exc)[:300]})
+                continue
             result = dict(self._parse_json_object(response, "ingest"))
             responses.append(result)
+            if result.get("rejected_invalid"):
+                logger.warning(
+                    "Neon rejected invalid jobs inside a batch (rest of the batch was stored)",
+                    extra={"batch": index, "rejected": result.get("rejected_invalid"),
+                           "samples": result.get("rejected_samples")})
             logger.info(
                 "Neon ingestion batch completed",
                 extra={
@@ -452,6 +515,7 @@ class NeonIngestionClient:
                     "skipped_duplicates" : result.get("skipped_duplicates", 0),
                     "skipped_applied"    : result.get("skipped_applied", 0),
                     "deleted_expired"    : result.get("deleted_expired", 0),
+                    "rejected_invalid"   : result.get("rejected_invalid", 0),
                     "run_id"             : result.get("run_id"),
                     "idempotent_replay"  : result.get("idempotent_replay", False)})
         return responses
@@ -471,15 +535,14 @@ class NeonIngestionClient:
         # Clamp job count and score threshold limits.
         safe_max_jobs  = max(1, min(200, int(max_jobs)))
         safe_min_score = max(0, min(100, int(min_score)))
-        response       = await self._request(
-                         "POST",
-                         "assistant/digest",
-                         json={
-                             "max_jobs"       : safe_max_jobs,
-                             "min_score"      : safe_min_score,
-                             "include_ai"     : bool(include_ai),
-                             "trigger_source" : trigger_source,
-                             "run_id"         : run_id})
+        body           = {
+                         "max_jobs"       : safe_max_jobs,
+                         "min_score"      : safe_min_score,
+                         "include_ai"     : bool(include_ai),
+                         "trigger_source" : trigger_source}
+        if run_id:
+            body["run_id"] = run_id
+        response       = await self._request("POST", "assistant/digest", json=body)
         response.raise_for_status()
         result = dict(self._parse_json_object(response, "assistant/digest"))
         logger.info(

@@ -7,7 +7,7 @@ import { assessJob, type CandidateProfile, type JobForMatch } from "../src/assis
 import { autofillSchema, profileSchema } from "../src/assistant-schema.js";
 import { compareJobsSchema, interviewCreateSchema } from "../src/assistant-workflow-schema.js";
 import { isAuthorized, isAuthorizedFor, jsonResponse, unauthorizedResponse } from "../src/auth.js";
-import { ingestRequestSchema } from "../src/schema.js";
+import { ingestEnvelopeSchema, ingestRequestSchema, jobPayloadSchema } from "../src/schema.js";
 import { canonicalizeJobUrl, jobIdFromUrl, normalizeCompanyKey, normalizeRoleKey } from "../src/url.js";
 
 describe("url helpers", () => {
@@ -188,5 +188,17 @@ describe("ingest SQL guardrails", () => {
     // A CTE body that itself starts with WITH may not contain DELETE/INSERT/UPDATE.
     const nested = /\bAS\s*\(\s*WITH\b[\s\S]*?\b(DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b/i;
     assert.equal(nested.test(source), false, "Move data-modifying CTEs to the top-level WITH list");
+  });
+});
+
+describe("per-job validation", () => {
+  it("never throws on a garbage URL and keeps the batch envelope valid", () => {
+    const bad = { id: "0".repeat(32), url: "not a url", title: "x", company: "y" };
+    assert.doesNotThrow(() => jobPayloadSchema.safeParse(bad));
+    assert.equal(jobPayloadSchema.safeParse(bad).success, false);
+    const envelope = ingestEnvelopeSchema.safeParse({ run_trigger: "manual", jobs: [bad, { anything: 1 }], source_metrics: [], source_errors: [] });
+    assert.equal(envelope.success, true);
+    // the strict whole-batch schema is what used to turn one bad row into HTTP 400 for all 50
+    assert.equal(ingestRequestSchema.safeParse({ run_trigger: "manual", jobs: [bad], source_metrics: [], source_errors: [] }).success, false);
   });
 });

@@ -14,7 +14,7 @@ __________________________________________
 import { createHash } from "node:crypto";
 import { isAuthorized, jsonResponse, unauthorizedResponse } from "./auth.js";
 import { getSql } from "./db.js";
-import { ingestRequestSchema } from "./schema.js";
+import { ingestEnvelopeSchema, jobPayloadSchema, type JobPayload } from "./schema.js";
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -26,8 +26,20 @@ function int(value: unknown): number {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
 }
 
-function metricsResponse(row: MetricRow, replay = false): Response {
+type RejectedJob = { index: number; source: string | null; url: string | null; issues: string[] };
+
+function describeCandidate(candidate: unknown): { source: string | null; url: string | null } {
+  const record = candidate && typeof candidate === "object" ? (candidate as Record<string, unknown>) : {};
+  return {
+    source: typeof record.source === "string" ? record.source.slice(0, 100) : null,
+    url: typeof record.url === "string" ? record.url.slice(0, 300) : null,
+  };
+}
+
+function metricsResponse(row: MetricRow, replay = false, rejected: RejectedJob[] = []): Response {
   return jsonResponse({
+    rejected_invalid: rejected.length,
+    rejected_samples: rejected.slice(0, 10),
     run_id: row.run_id,
     received: int(row.received_count),
     inserted: int(row.inserted_count),
@@ -72,13 +84,39 @@ export async function postIngest(request: Request): Promise<Response> {
     return jsonResponse({ error: "Request body must be valid JSON" }, 400);
   }
 
-  const parsed = ingestRequestSchema.safeParse(rawBody);
-  if (!parsed.success) {
+  const envelope = ingestEnvelopeSchema.safeParse(rawBody);
+  if (!envelope.success) {
     return jsonResponse({
       error: "Invalid ingestion payload",
-      issues: parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+      issues: envelope.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
     }, 400);
   }
+
+  // Validate each job on its own: a single bad row must not discard the other valid rows in the batch.
+  const validJobs: JobPayload[] = [];
+  const rejected: RejectedJob[] = [];
+  envelope.data.jobs.forEach((candidate, index) => {
+    let result: ReturnType<typeof jobPayloadSchema.safeParse>;
+    try {
+      result = jobPayloadSchema.safeParse(candidate);
+    } catch (error) {
+      rejected.push({ index, ...describeCandidate(candidate), issues: [`validator error: ${String(error).slice(0, 120)}`] });
+      return;
+    }
+    if (result.success) {
+      validJobs.push(result.data);
+    } else {
+      rejected.push({
+        index,
+        ...describeCandidate(candidate),
+        issues: result.error.issues.slice(0, 5).map((issue) => `${issue.path.join(".")}: ${issue.message}`),
+      });
+    }
+  });
+  if (rejected.length > 0) {
+    console.warn("ingest rejected invalid jobs", { rejected: rejected.length, sample: rejected.slice(0, 3) });
+  }
+  const parsed = { data: { ...envelope.data, jobs: validJobs } };
 
   const started = Date.now();
   const { jobs, source_metrics: sourceMetrics, source_errors: sourceErrors } = parsed.data;
@@ -97,7 +135,7 @@ export async function postIngest(request: Request): Promise<Response> {
       if (previous[0].request_hash !== requestHash) {
         return jsonResponse({ error: "Idempotency-Key was already used with a different request body" }, 409);
       }
-      return metricsResponse(previous[0], true);
+      return metricsResponse(previous[0], true, rejected);
     }
 
     const jobsByField = [
@@ -493,7 +531,7 @@ export async function postIngest(request: Request): Promise<Response> {
     const [ingestRows] = await sql.transaction([ingestStatement, healthStatement, qualityStatement], { isolationLevel: "Serializable" });
     const result = ingestRows[0] as MetricRow | undefined;
     if (!result) return jsonResponse({ error: "Ingestion transaction returned no audit result" }, 500);
-    return metricsResponse(result);
+    return metricsResponse(result, false, rejected);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error
       ? String((error as { code: unknown }).code)

@@ -16,6 +16,15 @@ import { z } from "zod";
 
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 
+/** Never throws: zod runs refinements even after .url() failed, and new URL() throws on garbage. */
+function isHttpUrl(value: string): boolean {
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
 function normalizedKeySchema(maxLength: number) {
   return z
     .string()
@@ -39,11 +48,11 @@ export const jobPayloadSchema = z
       .string()
       .url()
       .max(4096)
-      .refine((value) => ["http:", "https:"].includes(new URL(value).protocol), {
+      .refine((value) => isHttpUrl(value), {
         message: "url must use HTTP or HTTPS",
       }),
     apply_url: z.string().url().max(4096).nullable().optional().refine(
-      (value) => value == null || ["http:", "https:"].includes(new URL(value).protocol),
+      (value) => value == null || isHttpUrl(value),
       { message: "apply_url must use HTTP or HTTPS" },
     ),
     location: z.string().trim().min(1).max(500).default("Remote"),
@@ -108,6 +117,14 @@ export const ingestRequestSchema = z
     source_errors: z.array(z.object({ source: z.string().max(100), error: z.string().max(1_000) }).strict()).max(100).default([]),
   })
   .strict();
+
+/**
+ * Same envelope as ingestRequestSchema, but job rows are validated individually by the handler,
+ * so one malformed job is rejected on its own instead of failing the whole 50-job batch with HTTP 400.
+ */
+export const ingestEnvelopeSchema = ingestRequestSchema.extend({
+  jobs: z.array(z.unknown()).max(100),
+});
 
 export type JobPayload = z.infer<typeof jobPayloadSchema>;
 export type IngestRequest = z.infer<typeof ingestRequestSchema>;

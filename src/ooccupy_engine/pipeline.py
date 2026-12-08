@@ -577,6 +577,12 @@ async def run_pipeline(
                 errors.append({"source": "neon-ingest", "error": safe_error})
                 ingest_failed = True
 
+            if client.last_failed_batches:
+                ingest_failed = True
+                summary_error = "; ".join(client.last_failed_batches)[:900]
+                logger.error("Some Neon ingestion batches failed", extra={"batches": client.last_failed_batches})
+                errors.append({"source": "neon-ingest", "error": summary_error})
+
             if run_assistant and settings.applier_api_key:
                 try:
                     run_id_val = (
