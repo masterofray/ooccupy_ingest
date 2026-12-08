@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { aiAvailable, parseJsonCompletion } from "../src/ai.js";
 import { assessJob, type CandidateProfile, type JobForMatch } from "../src/assistant-matching.js";
@@ -179,5 +180,13 @@ describe("ai helpers", () => {
     assert.deepEqual(parsed, { ok: true, count: 2 });
     assert.throws(() => parseJsonCompletion("not json at all"), /valid JSON object/);
     assert.equal(typeof aiAvailable(), "boolean");
+  });
+});
+describe("ingest SQL guardrails", () => {
+  it("never nests a data-modifying WITH inside a CTE (PostgreSQL SQLSTATE 0A000)", () => {
+    const source = readFileSync(new URL("../../src/ingest.ts", import.meta.url), "utf8");
+    // A CTE body that itself starts with WITH may not contain DELETE/INSERT/UPDATE.
+    const nested = /\bAS\s*\(\s*WITH\b[\s\S]*?\b(DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b/i;
+    assert.equal(nested.test(source), false, "Move data-modifying CTEs to the top-level WITH list");
   });
 });
