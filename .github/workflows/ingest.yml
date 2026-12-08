@@ -6,8 +6,6 @@ on:
   push:
     branches:
       - master
-    paths:
-      - "neon-functions/**"
   pull_request:
     branches:
       - master
@@ -29,7 +27,7 @@ on:
         description: "Deploy ./neon-functions to Neon before running pipeline"
         required: false
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -106,7 +104,7 @@ jobs:
           GEMINI_API_KEY:        ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL:          ${{ vars.GEMINI_MODEL }}
           XAI_API_KEY:           ${{ secrets.XAI_API_KEY }}
-          XAI_MODEL:             ${{ vars.XAI_MODEL }}
+          XAI_MODEL:             ${{ secrets.XAI_MODEL }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_MODEL:      ${{ vars.CLOUDFLARE_MODEL }}
@@ -188,7 +186,7 @@ jobs:
           GEMINI_API_KEY:        ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL:          ${{ vars.GEMINI_MODEL }}
           XAI_API_KEY:           ${{ secrets.XAI_API_KEY }}
-          XAI_MODEL:             ${{ vars.XAI_MODEL }}
+          XAI_MODEL:             ${{ secrets.XAI_MODEL }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN:  ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_MODEL:      ${{ vars.CLOUDFLARE_MODEL }}
@@ -237,7 +235,7 @@ jobs:
     needs: [deploy_neon_functions]
     if: |
       always() &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       (needs.deploy_neon_functions.result == 'success' || needs.deploy_neon_functions.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 35
