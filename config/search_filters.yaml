@@ -1,0 +1,72 @@
+# Copy to config/search_filters.yaml and tune for a private candidate digest.
+minimum_score: 60
+minimum_quality: 65
+remote_only: true
+max_age_days: 14
+
+include_tags:
+  - "remote"
+  - "data-science"
+  - "machine-learning"
+  - "artificial-intelligence"
+  - "data-engineering"
+  - "solutions-architecture"
+  - "analytics"
+
+exclude_tags:
+  - "onsite"
+  - "hybrid"
+  - "relocation-required"
+  - "internship"
+  - "junior"
+  - "entry-level"
+
+blocked_companies: []
+
+allowed_sources:
+  - "anthropic-greenhouse"
+  - "cloudflare-greenhouse"
+  - "databricks-greenhouse"
+  - "stripe-greenhouse"
+  - "spotify-lever"
+  - "palantir-lever"
+  - "openai-ashby"
+  - "cohere-ashby"
+  - "supabase-ashby"
+  - "linear-ashby"
+
+keywords_any:
+  - "data scientist"
+  - "senior data scientist"
+  - "lead data scientist"
+  - "ai engineer"
+  - "machine learning engineer"
+  - "ml engineer"
+  - "data engineer"
+  - "data solutions"
+  - "data solution architect"
+  - "ai architect"
+  - "ai solutions architect"
+  - "solutions architect"
+  - "python"
+  - "sql"
+  - "pyspark"
+  - "spark"
+  - "bigquery"
+  - "recommender"
+  - "recommendation"
+  - "actuarial"
+
+keywords_none:
+  - "intern"
+  - "internship"
+  - "junior"
+  - "entry level"
+  - "new grad"
+  - "clearance required"
+  - "us citizen only"
+  - "must reside in us"
+  - "must reside in uk"
+  - "must reside in eu"
+  - "onsite only"
+  - "in-office only"

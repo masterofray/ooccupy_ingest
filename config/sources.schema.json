@@ -14,10 +14,16 @@
       "minimum": 1
     },
     "collection_profile": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
     },
     "scheduler_timezone": {
-      "type": "string"
+      "type": "string",
+      "minLength": 1
+    },
+    "x-defaults": {
+      "type": "object",
+      "description": "Optional container for YAML anchors/aliases used to share common connector defaults."
     },
     "tag_keywords": {
       "type": "object",
@@ -52,7 +58,8 @@
             ]
           },
           "adapter": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "url": {
             "type": "string",
@@ -60,7 +67,8 @@
             "pattern": "^https?://"
           },
           "url_env": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "enabled": {
             "type": "boolean"
@@ -114,22 +122,38 @@
                 ]
               },
               "env": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               "header": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               },
               "prefix": {
                 "type": "string"
               },
               "query_param": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1
               }
             },
             "additionalProperties": true
           },
           "requires_env": {
-            "type": "string"
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "uniqueItems": true
+              }
+            ]
           },
           "response_path": {
             "type": "string"
@@ -173,6 +197,26 @@
               },
               "resume_cursor": {
                 "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          },
+          "role_filter": {
+            "type": "object",
+            "properties": {
+              "include_keywords": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "exclude_keywords": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             },
             "additionalProperties": true
