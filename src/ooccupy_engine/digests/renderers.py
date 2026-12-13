@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 
+"""Render a :class:`DigestResult` into JSON / Markdown / HTML / CSV artifacts.
+
+All renderers are pure string producers — disk I/O is isolated in
+:func:`write_text_artifact_safely`. This keeps each format independently
+testable and lets :func:`digest.write_digest_artifacts` enforce per-format
+failover at the call site.
+"""
 from __future__ import annotations
 
 __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
 __credits__    = ["aryanto"]
 __license__    = "GNU_Public"
-__version__    = "1.2.1"
+__version__    = "1.2.2"
 __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-11-24"
-__modified__   = "2026-12-01"
+__modified__   = "2026-12-12"
 
 
 import io
@@ -38,7 +45,16 @@ from .digmodels    import (DigestedJob,
 # Internal Formatting & Sanitization Helpers
 # ==================================================
 def _safe_payload(obj: Any) -> dict[str, Any]:
-    """Convert a JobRecord or MatchResult into a dictionary with safe fallback."""
+    """Convert a JobRecord or MatchResult into a dictionary with safe fallback.
+
+    Preference order:
+        1. ``obj.to_payload()`` — the canonical method on both JobRecord and
+           MatchResult. Preserves typed fields (ints stay ints, datetimes are
+           already serialized to ISO strings by the records themselves).
+        2. ``dict(obj)`` — if the object is already a mapping.
+        3. ``{"value": str(obj)}`` — last-resort stringification, only used
+           for unforeseen types. Guarantees JSON-serializability downstream.
+    """
     if obj is None:
         return dict()
     if hasattr(obj, "to_payload") and callable(obj.to_payload):
@@ -49,7 +65,20 @@ def _safe_payload(obj: Any) -> dict[str, Any]:
 
 
 def _sanitize_csv_cell(value: Any) -> Any:
-    """Prevent spreadsheet formula injection on string cells starting with =, +, -, @."""
+    """Prevent spreadsheet formula injection on string cells starting with =, +, -, @.
+
+    Why this matters
+    ----------------
+    Spreadsheet apps (Excel, LibreOffice, Google Sheets) interpret cells that
+    begin with ``=``, ``+``, ``-``, or ``@`` as formulas and will execute
+    them — a well-known attack vector when scraping untrusted job titles.
+
+    The fix (per OWASP): prefix with a single quote ``'`` so the app treats
+    the cell as literal text. The quote is not visible in the rendered sheet.
+
+    Non-string cells (numbers, ``None``, bools) are passed through untouched;
+    the ``csv`` module handles their serialization correctly.
+    """
     if not isinstance(value, str) or not value:
         return value
     if value.startswith(CSV_FORMULA_PREFIXES):
@@ -58,7 +87,14 @@ def _sanitize_csv_cell(value: Any) -> Any:
 
 
 def _group_jobs_by_bucket(jobs: tuple[DigestedJob, ...]) -> dict[str, list[DigestedJob]]:
-    """Group digested jobs into bucket lists in a single O(N) pass."""
+    """Group digested jobs into bucket lists in a single O(N) pass.
+
+    Returns a dict pre-seeded with **all four** bucket keys, so callers can
+    safely use ``grouped[BUCKET_X]`` without a default-fallback dance even
+    when a bucket is empty. Unrecognized bucket labels from ``jobs`` are
+    added on demand via ``setdefault`` — the renderer decides how to show
+    them.
+    """
     grouped: dict[str, list[DigestedJob]] = {
         BUCKET_STRONG:   list(),
         BUCKET_POSSIBLE: list(),
@@ -74,7 +110,32 @@ def _group_jobs_by_bucket(jobs: tuple[DigestedJob, ...]) -> dict[str, list[Diges
 # Artifact Renderers (JSON, Markdown, HTML, CSV)
 # ==================================================
 def render_json_content(result: DigestResult) -> str:
-    """Serialize DigestResult into formatted UTF-8 JSON text."""
+    """Serialize DigestResult into formatted UTF-8 JSON text.
+
+    Structure (stable contract for downstream consumers)::
+
+        {
+          "generated_at":      "<ISO-8601>",
+          "summary":           "<human-readable one-liner>",
+          "profile_available": true | false,
+          "counts":            {"total", "strong", "possible", "low"},
+          "jobs": [
+            { <JobRecord.to_payload()>, "bucket": "<bucket>",
+              "assessment": <MatchResult.to_payload() | null> },
+            ...
+          ]
+        }
+
+    Notes
+    -----
+    * ``ensure_ascii=False`` keeps Unicode job titles readable in the raw
+      file — useful when inspecting digests by hand.
+    * ``default=str`` handles any non-serializable field by stringification
+      (defensive; :meth:`JobRecord.to_payload` already returns JSON-safe
+      values).
+    * Per-job serialization is wrapped in ``try/except``: a single broken
+      record is skipped with a warning rather than failing the whole file.
+    """
     jobs_payload: list[dict[str, Any]] = list()
     for item in result.jobs:
         try:
@@ -109,7 +170,32 @@ def render_json_content(result: DigestResult) -> str:
 
 
 def render_markdown_content(result: DigestResult) -> str:
-    """Render DigestResult into clean, human-readable Markdown."""
+    """Render DigestResult into clean, human-readable Markdown.
+
+    Section layout
+    --------------
+    * **Profile loaded** → three headings: ``Strong matches``, ``Possible
+      matches``, ``Other roles``. This is the normal digest shape.
+    * **No profile** → a single ``Unscored jobs`` heading, preceded by a
+      blockquote explaining *why* no scores appear. This prevents readers
+      from misinterpreting a missing "Strong matches" section as a bug.
+
+    Score display
+    -------------
+    The previous ``getattr(match, "score", "not scored")`` idiom returned
+    ``None`` (not the default) when ``match.score`` was explicitly ``None``,
+    rendering a literal "Score: None". ``score_display`` now normalizes
+    ``None`` to the string ``"not scored"`` — this is a display fix only;
+    the underlying bucket classification is unchanged.
+
+    Markdown-escaping caveat
+    ------------------------
+    Titles/companies/locations are interpolated **raw** (not escaped). A
+    posting whose title contains ``]`` or `` ` `` could break formatting of
+    that single bullet. Since the pipeline is fed by curated scrapers this
+    has been acceptable; if you ever accept user-submitted listings, wrap
+    these interpolations with an ``md_escape`` helper.
+    """
     md_lines: list[str] = [
         "# OOccupy Job Digest",
         "",
@@ -124,6 +210,9 @@ def render_markdown_content(result: DigestResult) -> str:
             "> No candidate profile was loaded. Scores are intentionally not generated.",
             "",
         ])
+        # When the profile is absent, ONLY the unscored bucket is rendered.
+        # Score-bearing sections would be misleading (they would all say
+        # "not scored").
         buckets: tuple[tuple[str, str], ...] = ((BUCKET_UNSCORED, "Unscored jobs"),)
     else:
         buckets = (
@@ -142,16 +231,20 @@ def render_markdown_content(result: DigestResult) -> str:
             continue
 
         for item in selected:
-            job                      = item.job
-            match                    = item.match
-            score                    = getattr(match, "score", "not scored") if match else "not scored"
+            job    = item.job
+            match  = item.match
+            # Normalize the "no score yet" state to a consistent display
+            # string; None should never leak into the rendered output.
+            raw_score     = getattr(match, "score", None) if match else None
+            score_display = raw_score if raw_score is not None else "not scored"
+
             source_name, source_url  = resolve_source_attribution(job)
             source_line              = f"[{source_name}]({source_url})" if source_url else source_name
             apply_target             = getattr(job, "apply_url", None) or getattr(job, "url", "")
 
             md_lines.extend([
                 f"### {job.title} at {job.company}",
-                f"- Score: {score}",
+                f"- Score: {score_display}",
                 f"- Location: {job.location}",
                 f"- Source: {source_line}",
                 f"- Published: {job.published_at}",
@@ -169,17 +262,38 @@ def render_markdown_content(result: DigestResult) -> str:
 
 
 def render_html_content(result: DigestResult) -> str:
-    """Render DigestResult into a standalone, XSS-escaped HTML page."""
+    """Render DigestResult into a standalone, XSS-escaped HTML page.
+
+    Security model
+    --------------
+    * **Every** dynamically interpolated value passes through
+      :func:`html.escape` (attribute values additionally use
+      ``quote=True`` to escape ``"`` and ``'``).
+    * Outbound links carry ``rel="noopener noreferrer"`` to prevent
+      ``window.opener`` hijacking.
+    * Source URLs are only rendered as clickable links if they start with
+      ``http://`` or ``https://``; anything else (``javascript:``,
+      ``data:``, ``vbscript:``) is downgraded to plain text.
+
+    Description snippets are clipped to :data:`HTML_DESCRIPTION_MAX_CHARS`
+    so a single huge description cannot balloon the page size.
+
+    Styling is inline in a ``<style>`` block so the artifact is fully
+    self-contained — no external CSS/font dependencies, no network calls.
+    """
     html_cards: list[str] = list()
 
     for item in result.jobs:
-        job                     = item.job
-        match                   = item.match
-        score                   = getattr(match, "score", "Not scored") if match else "Not scored"
-        strengths               = getattr(match, "strengths", ()) if match else ()
-        reasons                 = "".join(f"<li>{escape(str(reason))}</li>" for reason in strengths)
+        job    = item.job
+        match  = item.match
+        raw_score     = getattr(match, "score", None) if match else None
+        score_display = raw_score if raw_score is not None else "Not scored"
+        strengths     = getattr(match, "strengths", ()) if match else ()
+        reasons       = "".join(f"<li>{escape(str(reason))}</li>" for reason in strengths)
         source_name, source_url = resolve_source_attribution(job)
 
+        # Only linkify http(s) URLs; anything else is treated as plain text
+        # to neutralize javascript:/data:/vbscript: URI schemes.
         if isinstance(source_url, str) and source_url.startswith(("http://", "https://")):
             source_credit = (
                 f'<a href="{escape(source_url, quote=True)}" rel="noopener noreferrer">'
@@ -195,7 +309,7 @@ def render_html_content(result: DigestResult) -> str:
         html_cards.append(
             f'<article class="job {escape(item.bucket, quote=True)}">'
             f"<h2>{escape(str(job.title))} · {escape(str(job.company))}</h2>"
-            f"<p><strong>{escape(str(score))}</strong> · {escape(str(job.location))} · Source: {source_credit}</p>"
+            f"<p><strong>{escape(str(score_display))}</strong> · {escape(str(job.location))} · Source: {source_credit}</p>"
             f"<p>{description_snippet}</p>"
             f"<ul>{reasons}</ul>"
             f'<a href="{escape(apply_target, quote=True)}" rel="noopener noreferrer">Apply via source</a> · '
@@ -225,7 +339,26 @@ def render_html_content(result: DigestResult) -> str:
 
 
 def render_csv_content(result: DigestResult) -> str:
-    """Render DigestResult into UTF-8 CSV text with formula-injection protection."""
+    """Render DigestResult into UTF-8 CSV text with formula-injection protection.
+
+    Encoding note
+    -------------
+    The caller (:func:`digest.write_digest_artifacts`) writes CSV with
+    ``utf-8-sig`` so Excel and Windows spreadsheet apps detect UTF-8
+    automatically. The BOM is added by the writer, not by this function —
+    here we just produce clean text.
+
+    Formula-injection defense
+    -------------------------
+    Every cell goes through :func:`_sanitize_csv_cell`, which prefixes a
+    literal ``'`` to any string that begins with ``=``, ``+``, ``-``, or
+    ``@``. Numbers, bools, and ``None`` pass through unchanged (the ``csv``
+    module serializes ``None`` as an empty cell).
+
+    Multi-valued fields (``strengths``, ``gaps``) are joined with ``"; "``
+    — safe, human-readable, and unlikely to occur inside a single reason
+    string.
+    """
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
@@ -275,7 +408,16 @@ def write_text_artifact_safely(
     artifact_name: str,
     encoding:      str = "utf-8",
 ) -> Path | None:
-    """Write a single artifact file with error isolation so other artifacts still succeed."""
+    """Write a single artifact file with error isolation so other artifacts still succeed.
+
+    Returns the written :class:`Path` on success, or ``None`` on failure
+    (already logged at ``ERROR``). The caller (:func:`digest.write_digest_artifacts`)
+    uses the return value to build its ``written`` dict, so partial success
+    is recoverable and assertable.
+
+    Encoding is parameterized because CSV needs ``utf-8-sig`` (BOM for
+    spreadsheet apps) while the other formats use plain ``utf-8``.
+    """
     try:
         target_path.write_text(content, encoding=encoding)
         logger.debug("Wrote %s artifact to %s (%d chars).", artifact_name, target_path, len(content))
