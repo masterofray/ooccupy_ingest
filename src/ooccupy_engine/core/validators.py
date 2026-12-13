@@ -44,7 +44,7 @@ __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-11-24"
-__modified__   = "2026-11-29"
+__modified__   = "2026-12-12"
 
 
 import math
