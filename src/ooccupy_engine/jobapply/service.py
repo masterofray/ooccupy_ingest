@@ -12,8 +12,9 @@ Endpoints
 Auth
 ----
 Every endpoint except ``/healthz`` requires ``Authorization: Bearer
-$JOBAPPLY_SERVICE_TOKEN``. The token is compared with
-:func:`hmac.compare_digest` to avoid timing leaks.
+$JOBAPPLY_SERVICE_TOKEN``. The header is read via FastAPI's ``Header``
+dependency — **not** as a query parameter — and the token is compared
+with :func:`hmac.compare_digest` to avoid timing leaks.
 
 Why synchronous?
 ----------------
@@ -41,19 +42,24 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..configs import logger
 from .client import DigestClient, DigestClientError
-from .config import DEFAULT_GEMINI_MODEL, ApplicationConfig, load_config, load_tracker_path
+from .config import ApplicationConfig, load_config, load_tracker_path
 from .coverletter import make_generator
 from .database import Database
 from .planner import enrich_with_cover_letters, plan_applications
 from .resume import validate_resume
 from .tracking import ApplicationTracker
 from .writer import write_plan
+
+
+__author__ = "Masterofray"
+__version__ = "1.4.1"
+__modified__ = "2026-12-13"
 
 
 # ---------------------------------------------------------------------------
@@ -81,13 +87,33 @@ class MarkRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Auth dependency
 # ---------------------------------------------------------------------------
-def _require_token(authorization: str | None = None) -> None:
+def _require_token(
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> None:
     """Verify the bearer token against ``JOBAPPLY_SERVICE_TOKEN``.
 
-    Raises ``HTTPException(401)`` when the token is missing or wrong.
-    """
-    from fastapi import Header  # local import keeps module import fast
+    Args
+    ----
+    authorization:
+        The raw ``Authorization`` HTTP header value, e.g.
+        ``"Bearer abc123..."``. Pulled from the request header via
+        FastAPI's :class:`Header` dependency — **not** a query parameter.
+        ``None`` when the header is absent.
 
+    Returns
+    -------
+    None
+        Returns silently when the token matches.
+
+    Raises
+    ------
+    HTTPException
+        ``500`` when ``JOBAPPLY_SERVICE_TOKEN`` is not set on the server
+        (misconfiguration, not a client error). ``401`` when the header
+        is missing, does not start with ``"Bearer "``, or the extracted
+        token does not match (compared with
+        :func:`hmac.compare_digest`).
+    """
     expected = os.getenv("JOBAPPLY_SERVICE_TOKEN", "").strip()
     if not expected:
         raise HTTPException(
@@ -95,10 +121,18 @@ def _require_token(authorization: str | None = None) -> None:
             detail="Server misconfigured: JOBAPPLY_SERVICE_TOKEN is not set.",
         )
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     provided = authorization.removeprefix("Bearer ").strip()
     if not hmac.compare_digest(provided, expected):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -108,15 +142,23 @@ def _require_token(authorization: str | None = None) -> None:
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Validate environment on startup; log warnings, do not fail hard."""
     missing = [
-        name for name in ("NEON_INGEST_URL", "APPLIER_API_KEY", "JOBAPPLY_CV_URL", "JOBAPPLY_SERVICE_TOKEN")
+        name for name in (
+            "NEON_INGEST_URL",
+            "APPLIER_API_KEY",
+            "JOBAPPLY_CV_URL",
+            "JOBAPPLY_SERVICE_TOKEN",
+        )
         if not os.getenv(name, "").strip()
     ]
     if missing:
-        logger.warning("jobapply service starting with missing env vars: %s", ", ".join(missing))
+        logger.warning(
+            "jobapply service starting with missing env vars: %s",
+            ", ".join(missing),
+        )
     yield
 
 
-app = FastAPI(title="OOccupy JobApply", version="1.4.0", lifespan=_lifespan)
+app = FastAPI(title="OOccupy JobApply", version="1.4.1", lifespan=_lifespan)
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +172,15 @@ async def healthz() -> dict[str, str]:
 
 @app.get("/stats", dependencies=[Depends(_require_token)])
 async def stats() -> dict[str, Any]:
-    """Return tracker statistics."""
+    """Return tracker statistics.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"applied": int, "skipped": int}`` — counts from the local
+        tracker JSON. Reads are fail-soft: a missing/corrupt tracker
+        yields zeros rather than an error.
+    """
     tracker = ApplicationTracker(load_tracker_path())
     return {
         "applied": len(tracker.applied_ids()),
@@ -140,7 +190,28 @@ async def stats() -> dict[str, Any]:
 
 @app.post("/mark", dependencies=[Depends(_require_token)])
 async def mark(body: MarkRequest) -> dict[str, Any]:
-    """Record an application status, updating both the tracker and the DB."""
+    """Record an application status, updating both the tracker and the DB.
+
+    Args
+    ----
+    body:
+        :class:`MarkRequest` with ``job_id`` and ``status`` (plus optional
+        ``job_url`` / ``title`` / ``company`` for the DB row).
+
+    Returns
+    -------
+    dict[str, Any]
+        ``{"job_id", "status", "saved", "database_persisted"}``. The
+        ``database_persisted`` key is always present but is ``False``
+        when no DB URL is configured or the write was skipped (e.g.
+        ``status="skipped"`` or ``"forget"``).
+
+    Raises
+    ------
+    Nothing beyond FastAPI's own request validation. DB write failures
+    are logged and swallowed (fail-soft); the tracker JSON is the
+    authoritative local state and always succeeds or warns.
+    """
     tracker = ApplicationTracker(load_tracker_path())
 
     if body.status == "forget":
@@ -186,18 +257,50 @@ async def mark(body: MarkRequest) -> dict[str, Any]:
 
 @app.post("/plan", dependencies=[Depends(_require_token)])
 async def plan(body: PlanRequest) -> JSONResponse:
-    """Run a full planning pass. See the module docstring for what this does."""
+    """Run a full planning pass. See the module docstring for what this does.
+
+    Args
+    ----
+    body:
+        :class:`PlanRequest` with optional ``min_score`` / ``limit``
+        overrides. ``no_covers`` disables LLM calls; ``no_db`` disables
+        the DB connection used for caching and persistence.
+
+    Returns
+    -------
+    JSONResponse
+        Summary containing ``digest_id``, ``prepared``, ``reviewed``,
+        ``exclusions``, ``target_titles``, ``resume``, ``cover_letters``,
+        and the written artifact paths.
+
+    Raises
+    ------
+    HTTPException
+        ``500`` when env vars are missing or ``load_config`` fails.
+        ``502`` when the upstream assistant API cannot return a digest.
+        All other failures are logged and swallowed so the caller still
+        gets a partial response.
+    """
     base_url = os.getenv("NEON_INGEST_URL", "").strip()
     api_key = os.getenv("APPLIER_API_KEY", "").strip()
     if not base_url or not api_key:
-        raise HTTPException(status_code=500, detail="NEON_INGEST_URL / APPLIER_API_KEY not set.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="NEON_INGEST_URL / APPLIER_API_KEY not set.",
+        )
 
-    config = load_config(
-        output_dir=Path(os.getenv("OCCUPY_ARTIFACTS_DIR", "artifacts")) / "jobapply",
-        minimum_score=body.min_score,
-        limit=body.limit,
-        cover_letter_enabled=False if body.no_covers else None,
-    )
+    try:
+        config = load_config(
+            output_dir=Path(os.getenv("OCCUPY_ARTIFACTS_DIR", "artifacts")) / "jobapply",
+            minimum_score=body.min_score,
+            limit=body.limit,
+            cover_letter_enabled=False if body.no_covers else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Configuration error: {exc}",
+        ) from exc
 
     resume_status = await validate_resume(config.resume_url)
 
@@ -205,7 +308,10 @@ async def plan(body: PlanRequest) -> JSONResponse:
         async with DigestClient(base_url, api_key) as client:
             digest = dict(await client.latest_digest())
     except DigestClientError as exc:
-        raise HTTPException(status_code=502, detail=f"Digest fetch failed: {exc}") from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Digest fetch failed: {exc}",
+        ) from exc
 
     tracker = ApplicationTracker(config.tracking_file)
     plan_obj = plan_applications(digest, config, exclude_ids=tracker.known_ids())
@@ -226,12 +332,12 @@ async def plan(body: PlanRequest) -> JSONResponse:
             config = _replace_cv_text(config, cv_text)
 
         generator = make_generator(
-                    openrouter_api_key = config.openrouter_api_key,
-                    gemini_api_key     = config.gemini_api_key,
-                    openrouter_model   = config.openrouter_model,
-                    gemini_model       = config.gemini_model,
-                    database           = database,
-                    )
+            openrouter_api_key=config.openrouter_api_key,
+            gemini_api_key=config.gemini_api_key,
+            openrouter_model=config.openrouter_model,
+            gemini_model=config.gemini_model,
+            database=database,
+        )
         if generator is not None:
             plan_obj = await enrich_with_cover_letters(
                 plan_obj, config,
@@ -271,6 +377,21 @@ async def plan(body: PlanRequest) -> JSONResponse:
 
 
 def _replace_cv_text(config: ApplicationConfig, cv_text: str) -> ApplicationConfig:
-    """Return a copy of ``config`` with an updated ``profile_cv_text``."""
+    """Return a copy of ``config`` with an updated ``profile_cv_text``.
+
+    Args
+    ----
+    config:
+        The current frozen :class:`ApplicationConfig`.
+    cv_text:
+        Fresh CV text — typically read from ``candidate_profile.cv_text``
+        when the env-supplied value is empty.
+
+    Returns
+    -------
+    ApplicationConfig
+        A new frozen config with ``profile_cv_text`` replaced. All other
+        fields are preserved via :func:`dataclasses.replace`.
+    """
     from dataclasses import replace
     return replace(config, profile_cv_text=cv_text)
