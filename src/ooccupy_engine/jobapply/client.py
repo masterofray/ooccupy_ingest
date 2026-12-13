@@ -9,18 +9,27 @@ digest over HTTPS. It is deliberately paranoid:
   messages never embed the raw URL.
 * **Typed error class.** Callers catch :class:`DigestClientError` rather
   than ``httpx.HTTPError``, keeping the HTTP library out of the CLI layer.
+
+This module also ships :func:`load_digest_file`, a synchronous reader
+for the same-tenant GitHub Actions case where the digest artifact is
+already on disk and downloading it over HTTPS would be wasteful.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
-from urllib.parse import urljoin
-
+import json
 import httpx
+from typing          import Any
+from pathlib         import Path
+from urllib.parse    import urljoin
+from collections.abc import Mapping
 
 
 class DigestClientError(RuntimeError):
     """Raised when the private assistant API cannot provide a digest."""
+
+
+class DigestFileError(DigestClientError):
+    """Raised when a local digest artifact cannot be read or parsed."""
 
 
 class DigestClient:
@@ -41,12 +50,11 @@ class DigestClient:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Assistant API key is required")
         self._client = httpx.AsyncClient(
-            base_url=base_url.rstrip("/") + "/",
-            headers={"X-Applier-Key": api_key, "Accept": "application/json"},
-            timeout=httpx.Timeout(timeout_sec),
+            base_url = base_url.rstrip("/") + "/",
+            headers  = {"X-Applier-Key": api_key, "Accept": "application/json"},
+            timeout  = httpx.Timeout(timeout_sec),
             # Never follow redirects — see the module docstring.
-            follow_redirects=False,
-        )
+            follow_redirects = False)
 
     async def latest_digest(self) -> Mapping[str, Any]:
         """Fetch the latest digest as a JSON object.
@@ -59,8 +67,7 @@ class DigestClient:
         """
         try:
             response = await self._client.get(
-                urljoin(str(self._client.base_url), "assistant/digest/latest")
-            )
+                urljoin(str(self._client.base_url), "assistant/digest/latest"))
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -80,3 +87,37 @@ class DigestClient:
 
     async def __aexit__(self, *_: object) -> None:
         await self.close()
+
+
+def load_digest_file(path: str | Path) -> Mapping[str, Any]:
+    """Read a digest JSON from local disk.
+    Used by the GitHub Actions flow where the ``digest`` / ``scrape``
+    step has already written its artifacts to ``artifacts/`` on the same
+    runner. Accepts either a raw digest object (``{"items": [...]}``)
+    or an envelope containing a ``digest`` key — the planner already
+    handles both shapes.
+
+    Args
+        path: Filesystem path to the digest JSON file.
+
+    Returns
+        Mapping[str, Any]: The parsed digest. Guaranteed to be a mapping.
+
+    Raises
+    DigestFileError: When the file is missing, unreadable, 
+                     not valid JSON, or its
+                     top-level value is not a JSON object.
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise DigestFileError(f"Digest file not found: {p}")
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DigestFileError(f"Could not read digest file {p}: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise DigestFileError(f"Digest file {p} must contain a JSON object")
+    return payload
+
+if __name__ == "__main__":
+    pass
