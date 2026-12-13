@@ -2,7 +2,7 @@ name: Job ingestion pipeline
 
 on:
   schedule:
-    - cron: "17 */4 * * *"
+    - cron: "13 */3 * * *"
   push:
     branches:
       - master
@@ -397,6 +397,82 @@ jobs:
             exit $EXIT_CODE
           fi
           echo "OK: Pipeline completed successfully"
+
+      # ===== jobapply bridge: consume the digest JSON already in artifacts/ =====
+      - name: Locate digest JSON in artifacts
+        id: digest_json
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Prefer *digest*.json (LIVE-mode envelope); fall back to any
+          # *.json except the tracker file (covers dry_run_jobs.json).
+          D="$(find artifacts -maxdepth 3 -type f -name '*digest*.json' \
+                -not -name 'application_tracker.json' \
+                -printf '%T@ %p\n' 2>/dev/null \
+              | sort -rn | head -n1 | cut -d' ' -f2- || true)"
+          if [[ -z "${D:-}" ]]; then
+            echo "::warning::No *digest*.json found; falling back to any *.json (excluding tracker)."
+            D="$(find artifacts -maxdepth 3 -type f -name '*.json' \
+                  -not -name 'application_tracker.json' \
+                  -printf '%T@ %p\n' 2>/dev/null \
+                | sort -rn | head -n1 | cut -d' ' -f2- || true)"
+          fi
+          if [[ -z "${D:-}" ]]; then
+            echo "::warning::No JSON found under artifacts/ — jobapply will be skipped."
+            ls -laR artifacts/ 2>/dev/null || true
+            echo "path=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "OK: Using digest JSON: $D"
+          echo "path=$D" >> "$GITHUB_OUTPUT"
+
+      - name: Run jobapply plan (from local digest artifact)
+        id: jobapply
+        if: always() && steps.digest_json.outputs.path != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          JOBAPPLY_CV_URL:      ${{ secrets.JOBAPPLY_CV_URL }}
+          DATABASE_URL:         ${{ secrets.DATABASE_URL }}
+          OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
+          OCCUPY_ARTIFACTS_DIR: artifacts
+          # min-score defaults to 0 because dry-run artifacts are unscored
+          # (all match_score=0). For scored digests, override via repo var.
+          JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '0' }}
+          JOBAPPLY_LIMIT:       ${{ vars.JOBAPPLY_LIMIT || '30' }}
+          # NEON_INGEST_URL is intentionally NOT forwarded — jobapply must
+          # read the local digest only, so we don't accidentally fall back
+          # to the API when the file lookup returns an unexpected path.
+        run: |
+          set -uo pipefail
+          DIGEST_JSON="${{ steps.digest_json.outputs.path }}"
+          echo "Using digest JSON: $DIGEST_JSON"
+
+          # Fail-soft preflight: don't even try without a CV URL.
+          if [[ -z "${JOBAPPLY_CV_URL:-}" ]]; then
+            echo "::warning::JOBAPPLY_CV_URL is not set — skipping jobapply."
+            exit 0
+          fi
+
+          # Non-blocking shape sanity check (visibility only, never gates).
+          if command -v jq >/dev/null 2>&1; then
+            echo "Digest items count (jq '.items | length // .jobs | length // 0'): $(jq '.items | length // .jobs | length // 0' "$DIGEST_JSON" 2>/dev/null || echo '?')"
+          fi
+
+          RC=0
+          uv run --frozen --extra jobapply python -m ooccupy_engine.jobapply plan \
+            --digest-file "$DIGEST_JSON" \
+            --min-score "${JOBAPPLY_MIN_SCORE}" \
+            --limit "${JOBAPPLY_LIMIT}" || RC=$?
+          echo "jobapply exit code: $RC"
+          if [[ $RC -ne 0 ]]; then
+            echo "::warning::jobapply exited with code $RC; continuing (fail-soft)."
+          fi
+          echo "=== jobapply artifacts ==="
+          ls -laR artifacts/jobapply/ 2>/dev/null || echo "(none)"
+          exit $RC
 
       - name: Upload debug and dry-run artifacts
         if: always()
