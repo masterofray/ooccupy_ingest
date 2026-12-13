@@ -235,20 +235,20 @@ def _company_blocking_keys(company_norm: str) -> tuple[str, ...]:
       - If prefix equals suffix, only one key is returned (avoids a duplicate bucket).
     """
     if BLOCKING_KEY_LENGTH <= 0:
-            return (SHORT_COMPANY_BUCKET_KEY,)
+        return (SHORT_COMPANY_BUCKET_KEY,)
 
-        cleaned = company_norm.strip()
-        if len(cleaned) < BLOCKING_KEY_LENGTH:
-            return (SHORT_COMPANY_BUCKET_KEY,)
+    cleaned = company_norm.strip()
+    if len(cleaned) < BLOCKING_KEY_LENGTH:
+        return (SHORT_COMPANY_BUCKET_KEY,)
 
-        prefix_slice = cleaned[:BLOCKING_KEY_LENGTH]
-        suffix_slice = cleaned[-BLOCKING_KEY_LENGTH:]
+    prefix_slice = cleaned[:BLOCKING_KEY_LENGTH]
+    suffix_slice = cleaned[-BLOCKING_KEY_LENGTH:]
 
-        prefix_key = f"pre:{prefix_slice}"
-        if prefix_slice == suffix_slice:
-            return (prefix_key,)
+    prefix_key = f"pre:{prefix_slice}"
+    if prefix_slice == suffix_slice:
+        return (prefix_key,)
 
-        return (prefix_key, f"suf:{suffix_slice}")
+    return (prefix_key, f"suf:{suffix_slice}")
 
 
 def _safe_text(value: Any) -> str:
