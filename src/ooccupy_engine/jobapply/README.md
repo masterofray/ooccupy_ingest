@@ -33,137 +33,64 @@ re-runs never burn tokens on jobs you've already handled.
 ---
 
 ## Architecture
-
-```
-                        ┌────────────────────────────┐
-                        │  Scrapers → Digest pipeline │
-                        │  (already in ooccupy_engine) │
-                        └─────────────┬──────────────┘
-                                      │
-                          persisted to Neon digest_runs
-                                      │
-                                      ▼
-┌────────────────────┐   HTTPS     ┌──────────────────────────┐
-│  GitHub Actions /  │────────────▶│  assistant API           │
-│  FastAPI service   │             │  (NEON_INGEST_URL)       │
-│  (this package)    │             └──────────────────────────┘
-└──────┬─────┬───────┘
-       │     │
-       │     └────────────▶ OpenRouter → Gemini (cover letters)
-       │
-       └──────────────────▶ Neon Postgres
-                            • tailored_documents
-                            • ai_provider_events
-                            • ai_provider_health
-                            • applied_jobs
-                            • application_events
-
-       artifacts/jobapply/
-         application_review_queue.csv
-         application_review_queue.md
-         briefs/001-senior-data-scientist-acme.md
-         briefs/001-senior-data-scientist-acme.txt
-         briefs/002-head-of-data-science-beta.md
-         briefs/002-head-of-data-science-beta.txt
-         application_tracker.json
-```
-
 ```
 flowchart TD
-    subgraph L1["🔧 Upstream · ooccupy_engine"]
-        direction LR
-        SCRAPERS["Scrapers<br/>greenhouse · lever · ashby"]
-        DIGEST["Digest pipeline<br/>score · bucket · render"]
-        SCRAPERS --> DIGEST
+    subgraph T["Triggers"]
+        CLI["CLI<br/>plan · stats · mark"]
+        SVC["FastAPI<br/>/plan · /mark"]
+        CI["GitHub Actions<br/>after scrape + digest"]
     end
-
-    subgraph L2["🗄️ Neon · digest store"]
-        DR[("digest_runs<br/>digest_items")]
-    end
-
-    DIGEST -- "persist" --> DR
-
-    ASSIST["🌐 Assistant API<br/>NEON_INGEST_URL<br/>GET /assistant/digest/latest"]
-    DR -- "read" --> ASSIST
-
-    subgraph L3["🚀 Runners"]
-        direction LR
-        GH["GitHub Actions<br/>cron · workflow_dispatch"]
-        SVC["FastAPI service<br/>Docker · Cloud Run · Fly"]
-    end
-
-    subgraph L4["📦 jobapply · this package"]
-        direction TB
-        CLIENT["DigestClient<br/>HTTPS · no redirects"]
-        PLAN["Planner<br/>filter · match · dedupe"]
-        COVER["CoverLetterGenerator<br/>OpenRouter → Gemini"]
-        WRITER["Writer<br/>CSV · MD · briefs"]
-        TRACKER["ApplicationTracker<br/>JSON + DB"]
-
-        CLIENT --> PLAN
-        PLAN --> COVER
-        PLAN --> WRITER
-        COVER --> WRITER
-        WRITER --> TRACKER
-    end
-
-    GH --> CLIENT
-    SVC --> CLIENT
-    ASSIST -- "HTTPS" --> CLIENT
-
-    subgraph L5A["🤖 LLM providers"]
-        direction TB
-        OR["OpenRouter<br/>primary"]
-        GEM["Gemini<br/>fallback"]
-        OR -. "quota · 429 · 5xx" .-> GEM
-    end
-
-    COVER -- "HTTPS" --> OR
-    COVER -. "failover" .-> GEM
-
-    subgraph L5B["🗄️ Neon · jobapply state"]
-        direction TB
-        TD[("tailored_documents")]
-        APE[("ai_provider_events")]
-        APH[("ai_provider_health")]
-        AJ[("applied_jobs")]
-        AE[("application_events")]
-    end
-
-    COVER -- "write" --> TD
-    COVER -- "write" --> APE
-    COVER -- "write" --> APH
-    TRACKER -- "write" --> AJ
-    TRACKER -- "write" --> AE
-
-    subgraph L5C["📄 artifacts/jobapply/"]
-        direction TB
-        CSV["application_review_queue.csv"]
-        MD["application_review_queue.md"]
-        BRIEFS["briefs/001-*.md + .txt<br/>briefs/002-*.md + .txt"]
-        TRK["application_tracker.json"]
-    end
-
-    WRITER -- "write" --> CSV
-    WRITER -- "write" --> MD
-    WRITER -- "write" --> BRIEFS
-    TRACKER -- "write" --> TRK
-
-    classDef upstream  fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e,stroke-width:2px
-    classDef store     fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:2px
-    classDef runner    fill:#cffafe,stroke:#0891b2,color:#164e63,stroke-width:2px
-    classDef pkg       fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:2px
-    classDef llm       fill:#f3e8ff,stroke:#9333ea,color:#4c1d95,stroke-width:2px
-    classDef artifact  fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-width:2px
-    classDef api       fill:#fce7f3,stroke:#db2777,color:#831843,stroke-width:2px
-
-    class SCRAPERS,DIGEST upstream
-    class DR,TD,APE,APH,AJ,AE store
-    class GH,SVC runner
-    class CLIENT,PLAN,COVER,WRITER,TRACKER pkg
-    class OR,GEM llm
-    class CSV,MD,BRIEFS,TRK artifact
-    class ASSIST api
+    
+    Digest{"Digest source?"}
+    FileSrc["Local JSON<br/>--digest-file"]
+    ApiSrc["Assistant API<br/>NEON_INGEST_URL"]
+    
+    Cfg["load_config<br/>profile + env"]
+    Resume["validate_resume<br/>HEAD · fail-soft"]
+    Plan["planner · pure<br/>url → domain → score<br/>→ title match → dedupe → limit"]
+    
+    Covers{"covers enabled?"}
+    Cover["coverletter<br/>cache → OpenRouter<br/>→ Gemini failover"]
+    
+    Write["writer<br/>CSV · MD · briefs<br/>+ cover *.txt"]
+    
+    Tracker[("tracker JSON<br/>applied · skipped")]
+    DB[("Neon<br/>tailored_documents · ai_provider_*")]
+    AppliedDB[("Neon<br/>applied_jobs · application_events")]
+    Artifacts[("artifacts/jobapply/")]
+    
+    Mark["mark<br/>applied · skipped · forget"]
+    
+    Human(["Human review<br/>manually submits<br/>NEVER auto-submit"])
+    
+    CLI --> Digest
+    SVC --> Digest
+    CI --> Digest
+    Digest -->|file| FileSrc
+    Digest -->|HTTP| ApiSrc
+    FileSrc --> Cfg
+    ApiSrc --> Cfg
+    Cfg --> Resume --> Plan
+    Plan --> Covers
+    Covers -->|yes| Cover
+    Covers -->|no| Write
+    Cover --> Write
+    Cover -.->|cache read| DB
+    Cover -->|write new| DB
+    Write --> Artifacts
+    Write --> Tracker
+    Tracker -.->|exclude known| Plan
+    
+    CLI --> Mark
+    SVC --> Mark
+    Mark --> Tracker
+    Mark --> AppliedDB
+    
+    Artifacts --> Human
+    
+    style Human fill:#cce5ff,stroke:#0066cc,stroke-width:3px
+    style Plan fill:#e2e3e5,stroke:#6c757d
+    style Cover fill:#d1ecf1,stroke:#17a2b8
 ```
 
 ---
