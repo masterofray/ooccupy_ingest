@@ -26,7 +26,7 @@ HOW TO USE IT (canonical pattern):
         quality = await client.fetch_source_quality(source="remotive", limit=30)
 
         results = await client.ingest_jobs(jobs, run_trigger="schedule")
-        digest  = await client.run_digest(max_jobs=50, include_ai=True)
+        digest  = await client.run_digest(max_jobs=150, include_ai=True)
 
 WHAT NOT TO DO:
   - Do not open the client without an async with block. Sessions would leak.
@@ -725,7 +725,7 @@ class NeonIngestionClient:
 
     async def run_digest(self,
                          *,
-                         max_jobs       : int        = 50,
+                         max_jobs       : int        = 150,
                          trigger_source : str        = "manual",
                          include_ai     : bool       = True,
                          min_score      : int        = 0,
@@ -745,7 +745,7 @@ class NeonIngestionClient:
           run_id          Optional ingestion run id to correlate digest to ingest.
 
         USE CASE:
-          digest = await client.run_digest(max_jobs=50, trigger_source="schedule")
+          digest = await client.run_digest(max_jobs=150, trigger_source="schedule")
           print(digest["digest_id"], digest["jobs_evaluated"])
         """
         if "X-Applier-Key" not in self._client.headers:
