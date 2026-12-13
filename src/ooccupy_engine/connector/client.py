@@ -41,12 +41,12 @@ __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
 __credits__    = ["aryanto"]
 __license__    = "GNU_Public"
-__version__    = "1.1.0"
+__version__    = "1.1.1"
 __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-11-24"
-__modified__   = "2026-11-26"
+__modified__   = "2026-12-13"
 
 import json
 import httpx
@@ -358,7 +358,7 @@ class NeonIngestionClient:
           - Sleep _compute_backoff(attempt) between retries.
 
         NON-RETRYABLE:
-          - 4xx other than 429 (except 3xx which raises immediately).
+          - 4xx other than 429 (returned to caller as-is).
           - 3xx responses are converted into HTTPStatusError because
             follow_redirects is disabled by design.
 
@@ -384,11 +384,8 @@ class NeonIngestionClient:
                         response = response,
                     )
 
-                # 2xx or 4xx that is not 429: return immediately.
-                if status >= 500 or status in {404, 408, 429} or (300 <= status < 400):
-                    return True
-                if status in {401, 403} and self._has_distinct_fallback_key:
-                    return True
+                # Non-retryable (2xx or 4xx except 429): return immediately.
+                # 4xx bodies are logged so the caller can debug rejections.
                 if response.status_code < 500 and response.status_code != 429:
                     if response.status_code >= 400:
                         logger.warning(
