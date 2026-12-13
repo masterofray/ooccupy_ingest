@@ -33,9 +33,10 @@ from .matching import safe_https_url
 
 DEFAULT_PROFILE_RELATIVE = Path("candidate_profile.yaml")
 
-#: Default LLM models. These are used when ``JOBAPPLY_COVER_MODEL`` is not set.
+#: Default LLM models. Used when ``JOBAPPLY_COVER_MODEL`` is not set.
 DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+
 
 @dataclass(frozen=True, slots=True)
 class ApplicationConfig:
@@ -204,6 +205,8 @@ def load_config(
     database_url: str | None = None,
     openrouter_api_key: str | None = None,
     gemini_api_key: str | None = None,
+    openrouter_model: str | None = None,
+    gemini_model: str | None = None,
     cover_letter_enabled: bool | None = None,
     cover_letter_model: str | None = None,
     profile_cv_text: str | None = None,
@@ -269,7 +272,7 @@ def load_config(
         profile_cv_text if profile_cv_text is not None
         else _resolve_cv_text_from_env()
     )
-    
+
     resolved_openrouter_model = (
         openrouter_model
         or os.getenv("OPENROUTER_MODEL", "").strip()
