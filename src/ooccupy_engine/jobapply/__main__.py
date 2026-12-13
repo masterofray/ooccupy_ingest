@@ -4,7 +4,9 @@ Flow for ``plan``
 -----------------
 1. Load config from env + profile.
 2. Validate resume URL with a HEAD request.
-3. Fetch latest digest from the assistant API.
+3. Source the digest — either a local JSON (``--digest-file`` /
+   ``$JOBAPPLY_DIGEST_FILE``, the same-job GitHub Actions flow) or the
+   assistant API.
 4. Plan packets (pure, no network).
 5. If cover letters are enabled and a generator can be built:
    a. Connect to Neon (if ``DATABASE_URL`` is set).
@@ -23,9 +25,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .client import DigestClient, DigestClientError
+from .client import DigestClient, DigestClientError, load_digest_file
 from .config import (
-    DEFAULT_GEMINI_MODEL,
     ApplicationConfig,
     load_config,
     load_tracker_path,
@@ -60,6 +61,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--profile", type=Path, default=None,
         help="Path to candidate_profile.yaml (default: ./candidate_profile.yaml).",
     )
+    plan_parser.add_argument(
+        "--digest-file", type=Path, default=None,
+        help="Path to a local digest JSON file. When set, the HTTP API is "
+             "not called. Falls back to $JOBAPPLY_DIGEST_FILE if unset.",
+    )
     plan_parser.add_argument("--min-score", type=int, default=None)
     plan_parser.add_argument("--limit", type=int, default=None)
     plan_parser.add_argument(
@@ -92,13 +98,22 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _command_plan_async(args: argparse.Namespace) -> int:
-    """Full async plan flow: validate → fetch → plan → enrich → write."""
-    base_url = os.getenv("NEON_INGEST_URL", "").strip()
-    api_key = os.getenv("APPLIER_API_KEY", "").strip()
-    if not base_url or not api_key:
-        raise RuntimeError("Set NEON_INGEST_URL and APPLIER_API_KEY in the environment")
+def _resolve_digest_path(cli_value: Path | None) -> Path | None:
+    """Return the effective digest path: CLI flag wins over env var.
 
+    Both inputs are optional. Returns ``None`` when neither is set, which
+    signals "use the HTTP DigestClient".
+    """
+    if cli_value is not None:
+        return cli_value
+    env_value = os.getenv("JOBAPPLY_DIGEST_FILE", "").strip()
+    if env_value:
+        return Path(env_value)
+    return None
+
+
+async def _command_plan_async(args: argparse.Namespace) -> int:
+    """Full async plan flow: validate → source digest → plan → enrich → write."""
     config = load_config(
         profile=args.profile,
         output_dir=args.output,
@@ -107,7 +122,7 @@ async def _command_plan_async(args: argparse.Namespace) -> int:
         cover_letter_enabled=False if args.no_covers else None,
     )
 
-    # 1. Resume validation
+    # 1. Resume validation (fail-soft — never aborts the run).
     resume_status: ResumeStatus = await validate_resume(
         config.resume_url, timeout_sec=args.resume_timeout,
     )
@@ -116,9 +131,26 @@ async def _command_plan_async(args: argparse.Namespace) -> int:
     else:
         print(json.dumps({"stage": "resume", "status": "invalid", "reason": resume_status.reason}))
 
-    # 2. Fetch digest
-    async with DigestClient(base_url, api_key) as client:
-        digest = dict(await client.latest_digest())
+    # 2. Source the digest — local artifact wins over HTTP API.
+    digest_path = _resolve_digest_path(args.digest_file)
+    digest: dict[str, Any]
+    if digest_path is not None:
+        try:
+            digest = dict(load_digest_file(digest_path))
+        except DigestClientError as exc:
+            raise RuntimeError(str(exc)) from exc
+        print(json.dumps({"stage": "digest", "source": "file", "path": str(digest_path)}))
+    else:
+        base_url = os.getenv("NEON_INGEST_URL", "").strip()
+        api_key = os.getenv("APPLIER_API_KEY", "").strip()
+        if not base_url or not api_key:
+            raise RuntimeError(
+                "Provide --digest-file (or $JOBAPPLY_DIGEST_FILE), or set "
+                "NEON_INGEST_URL and APPLIER_API_KEY."
+            )
+        async with DigestClient(base_url, api_key) as client:
+            digest = dict(await client.latest_digest())
+        print(json.dumps({"stage": "digest", "source": "http"}))
 
     # 3. Plan (pure)
     tracker = ApplicationTracker(config.tracking_file)
@@ -142,12 +174,12 @@ async def _command_plan_async(args: argparse.Namespace) -> int:
         config = _replace_cv_text(config, cv_text)
 
         generator = make_generator(
-                    openrouter_api_key = config.openrouter_api_key,
-                    gemini_api_key     = config.gemini_api_key,
-                    openrouter_model   = config.openrouter_model,
-                    gemini_model       = config.gemini_model,
-                    database           = database,
-                    )
+            openrouter_api_key=config.openrouter_api_key,
+            gemini_api_key=config.gemini_api_key,
+            openrouter_model=config.openrouter_model,
+            gemini_model=config.gemini_model,
+            database=database,
+        )
         if generator is not None:
             plan = await enrich_with_cover_letters(
                 plan, config,
@@ -225,13 +257,13 @@ async def _command_mark_async(args: argparse.Namespace) -> int:
             db = await Database.connect(db_url)
             try:
                 persisted = await db.save_applied_job(
-                    job_id=args.job_id,
-                    title=args.title or "(unknown)",
-                    company=args.company or "(unknown)",
-                    job_url=args.job_url,
-                    apply_url=None,
-                    source="jobapply",
-                    status=args.status,
+                    job_id    = args.job_id,
+                    title     = args.title or "(unknown)",
+                    company   = args.company or "(unknown)",
+                    job_url   = args.job_url,
+                    apply_url = None,
+                    source    = "jobapply",
+                    status    = args.status,
                 )
             finally:
                 await db.close()
