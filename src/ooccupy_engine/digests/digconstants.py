@@ -36,6 +36,11 @@ CSV_ARTIFACT_FILENAME:      str = "digest.csv"
 HTML_DESCRIPTION_MAX_CHARS: int             = 900
 CSV_FORMULA_PREFIXES:       tuple[str, ...] = ("=", "+", "-", "@")
 
+# ==============================================================================
+# Digest Age-Window Policy
+# ==============================================================================
+DEFAULT_MAX_AGE_DAYS : int = 30
+HARD_MAX_AGE_DAYS    : int = 50
 
 # ==============================================================================
 # Ingestion & Field Extraction Constants (Used by digextractors.py & digester.py)
