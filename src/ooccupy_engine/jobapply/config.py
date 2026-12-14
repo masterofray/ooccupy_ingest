@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Build an :class:`ApplicationConfig` from env vars + the candidate profile.
 
 The profile supplies target titles and per-run defaults; environment variables
@@ -14,7 +29,6 @@ Added 2026-12-12
 * **CV text for prompt context** — resolved from ``JOBAPPLY_CV_TEXT`` (inline),
   ``JOBAPPLY_CV_TEXT_PATH`` (file), or the DB's ``candidate_profile.cv_text``.
 """
-from __future__ import annotations
 
 import json
 import os
