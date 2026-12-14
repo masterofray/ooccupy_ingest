@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
 """Turn a digest payload into an :class:`ApplicationPlan`, then optionally
 attach cover letters.
-
 Two clearly separated stages:
-
 1. :func:`plan_applications` — pure, deterministic, no network, no DB.
 2. :func:`enrich_with_cover_letters` — async, network + DB, fails soft.
-
 The CLI calls stage 1, then stage 2, then :func:`writer.write_plan`.
 
 Digest shape tolerance
-----------------------
 The upstream pipeline emits two JSON shapes for the same logical jobs:
-
 * ``{"items": [ ... ]}`` — the scored digest envelope produced by
   ``digests/digest.write_digest_artifacts``. Used in LIVE mode.
 * ``{"jobs": [ ... ]}`` — the raw run summary produced by the pipeline's
@@ -23,22 +30,9 @@ The upstream pipeline emits two JSON shapes for the same logical jobs:
 Both shapes are accepted. The per-item score is read from ``score`` when
 present, else ``match_score``, else 0.
 """
-from __future__ import annotations
 
-__author__     = "Aryanto"
-__copyright__  = "Copyright 2026, Masterofray/OOccupy"
-__credits__    = ["aryanto"]
-__license__    = "GNU_Public"
-__version__    = "1.2.2"
-__maintainer__ = "Aryanto"
-__email__      = "aryanto.dandan@gmail.com"
-__status__     = "Development"
-__created__    = "2026-11-24"
-__modified__   = "2026-12-13"
-
-
-import asyncio
 import json
+import asyncio
 from collections     import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses     import replace
