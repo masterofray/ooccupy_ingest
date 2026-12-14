@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Persist applied / skipped job IDs across planning runs.
 
 Without this, every run of ``jobapply plan`` would re-prepare the same
@@ -12,13 +27,11 @@ unboundedly. The tracker is a tiny JSON file::
 
 The file is intentionally simple enough to edit by hand.
 """
-from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
 from ..configs import logger
 
 
