@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Render an :class:`ApplicationPlan` into on-disk artifacts.
-
 Per-packet output is now::
-
     briefs/001-senior-data-scientist-acme.md      ← checklist + metadata
     briefs/001-senior-data-scientist-acme.txt     ← cover letter (if generated)
 
@@ -12,27 +23,13 @@ The summary files (``application_review_queue.csv`` / ``.md``) gain a
 glance which letters are ready, which used Gemini fallback, and which
 failed.
 """
-from __future__ import annotations
-__author__     = "Aryanto"
-__copyright__  = "Copyright 2026, Masterofray/OOccupy"
-__credits__    = ["aryanto"]
-__license__    = "GNU_Public"
-__version__    = "1.2.2"
-__maintainer__ = "Aryanto"
-__email__      = "aryanto.dandan@gmail.com"
-__status__     = "Development"
-__created__    = "2026-11-24"
-__modified__   = "2026-12-13"
 
-
-import csv
 import io
 import re
+import csv
 from pathlib import Path
-
 from .models import ApplicationPacket, ApplicationPlan
 from .resume import ResumeStatus
-
 
 STANDARD_CHECKLIST: tuple[str, ...] = (
     "Read the full job description end-to-end (open the 'Job posting' link below).",
