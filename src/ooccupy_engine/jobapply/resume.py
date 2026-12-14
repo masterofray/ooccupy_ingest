@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Validate that the candidate's resume URL really returns a PDF.
 
 The old ``safe_https_url()`` check only validates the *shape* of the URL.
@@ -10,12 +25,9 @@ turned into a :class:`ResumeStatus` with ``valid=False`` and a
 human-readable ``reason``. The planning run never aborts because of a
 resume problem — it just records it and continues.
 """
-from __future__ import annotations
-
-from dataclasses import dataclass
 
 import httpx
-
+from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class ResumeStatus:
