@@ -1,8 +1,21 @@
-"""Frozen dataclasses describing individual packets and whole plans."""
-from __future__ import annotations
+#!/usr/bin/env python3
 
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
+"""Frozen dataclasses describing individual packets and whole plans."""
+from typing      import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
 
 @dataclass(frozen=True, slots=True)
