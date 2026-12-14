@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Async client for the private assistant digest API.
 
 The client owns exactly one responsibility: fetch the latest scored
@@ -14,7 +29,6 @@ This module also ships :func:`load_digest_file`, a synchronous reader
 for the same-tenant GitHub Actions case where the digest artifact is
 already on disk and downloading it over HTTPS would be wasteful.
 """
-from __future__ import annotations
 
 import json
 import httpx
