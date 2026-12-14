@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Title matching between OOccupy postings and the candidate's target roles.
 
 The user maintains a list of target titles in ``candidate_profile.yaml``.
@@ -15,7 +30,6 @@ When multiple targets match, the longest one wins. A "Senior Data Scientist"
 posting reports "Senior Data Scientist" as the match, not "Data Scientist" —
 that gives the user a more specific reason in the packet.
 """
-from __future__ import annotations
 
 import re
 from collections.abc import Sequence
