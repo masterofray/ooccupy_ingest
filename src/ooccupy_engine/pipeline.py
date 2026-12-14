@@ -591,7 +591,7 @@ async def run_pipeline(
                         else None
                     )
                     assistant_digest = await client.run_digest(
-                        max_jobs       = max(1, min(100, digest_max_jobs)),  # noqa: E251
+                        max_jobs       = max(1, min(150, digest_max_jobs)),  # noqa: E251
                         trigger_source = trigger,                            # noqa: E251
                         include_ai     = True,                               # noqa: E251
                         run_id         = run_id_val,                         # noqa: E251

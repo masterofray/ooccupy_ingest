@@ -1,7 +1,20 @@
 #!/usr/bin/env python3
 
 from __future__ import annotations
-"""Typed settings and strict, extensible source-registry loading backed by configuration.ini."""
+"""Typed settings and strict, extensible source-registry loading backed by configuration.ini.
+
+WHAT THIS FILE DOES (big picture):
+  1. Reads configuration.ini (defaults, limits, feature flags).
+  2. Reads configuration values from environment variables when they are set.
+  3. Reads sources.yaml (the list of job sources/connectors to poll).
+  4. Builds two immutable objects: Settings and SourceConfig.
+  5. Blocks unsafe sources early (policy blocked, missing secrets, bad config).
+
+RULE OF THUMB:
+  - configuration.ini controls HOW the engine behaves.
+  - sources.yaml controls WHERE the engine pulls jobs from.
+  - Environment variables override both, so secrets never sit in the repo.
+"""
 
 __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
@@ -24,12 +37,26 @@ from dataclasses import dataclass, field
 LocDir       = Path(__file__).resolve().parents[0]
 SourceType   = Literal["rss", "json", "selenium"]
 HttpMethod   = Literal["GET", "POST"]
+
+# Matches ${SOME_NAME} placeholders inside sources.yaml strings.
+# Only A-Z, 0-9 and underscore are allowed inside the braces.
 _ENV_PATTERN = re.compile(r"\$\{([A-Z0-9_]+)\}")
 
 
 def _expand_value(value: Any) -> Any:
-    """Expand environment placeholders recursively without logging secret values."""
+    """Replace ${ENV_NAME} placeholders with environment values, recursively.
+
+    USE CASE:
+      - sources.yaml may contain: url: "${MY_SOURCE_URL}"
+      - This function turns that into the actual URL from os.environ.
+      - It walks inside lists and dicts too.
+
+    IMPORTANT:
+      - If the env var is missing, it is replaced with "" (empty string).
+      - It never logs secret values, so you can call it freely.
+    """
     if isinstance(value, str):
+        # Every ${NAME} gets swapped with os.getenv(NAME) or "" if missing.
         return _ENV_PATTERN.sub(lambda match: os.getenv(match.group(1), ""), value)
     if isinstance(value, list):
         return [_expand_value(item) for item in value]
@@ -39,6 +66,16 @@ def _expand_value(value: Any) -> Any:
 
 
 def _as_mapping(value: Any, field_name: str, source_name: str) -> dict[str, Any]:
+    """Coerce a YAML value into a dict, with a clear error message on failure.
+
+    USE CASE:
+      - YAML rows like headers, params, body, auth, pagination should be mappings.
+      - If YAML put a string or list there by mistake, we raise a friendly error
+        that names the source and field so you can fix the YAML.
+
+    EDGE CASE:
+      - value=None is treated as an empty dict so optional fields stay optional.
+    """
     if value is None:
         return dict()
     if not isinstance(value, dict):
@@ -47,15 +84,42 @@ def _as_mapping(value: Any, field_name: str, source_name: str) -> dict[str, Any]
 
 
 def _resolve_path(root: Path, raw_path: str) -> Path:
+    """Resolve a relative path against a root directory.
+
+    USE CASE:
+      - configuration.ini may say sources_file = config/sources.yaml.
+      - If you run from another folder, the path should still point to the
+        same file, so we anchor it to root (the project root).
+
+    EDGE CASE:
+      - Absolute paths are returned unchanged.
+    """
     candidate = Path(raw_path)
     return candidate if candidate.is_absolute() else (root / candidate).resolve()
 
 
 def _parse_csv(raw_value: str) -> tuple[str, ...]:
+    """Split a comma-separated string from configuration.ini into a tuple.
+
+    USE CASE:
+      - configuration.ini line: allowed_methods = GET, POST
+      - Returns ("GET", "POST").
+      - Empty items are skipped, so "GET,,POST" still yields two items.
+    """
     return tuple(item.strip() for item in raw_value.split(",") if item.strip())
 
 
 def _load_ini_parser(config_path: Path) -> configparser.ConfigParser:
+    """Load configuration.ini without interpolation.
+
+    WHY NO INTERPOLATION:
+      - configparser normally expands %(...)s patterns.
+      - JSON values or % signs inside settings would break.
+      - Setting interpolation=None keeps values literal.
+
+    EDGE CASE:
+      - Missing file returns an empty parser, so defaults apply cleanly.
+    """
     parser = configparser.ConfigParser(interpolation=None)
     if config_path.is_file():
         parser.read(config_path, encoding="utf-8")
@@ -63,10 +127,18 @@ def _load_ini_parser(config_path: Path) -> configparser.ConfigParser:
 
 
 def _ini_str(parser: configparser.ConfigParser, section: str, option: str, fallback: str) -> str:
+    """Read a string value from configuration.ini, trimmed, with fallback."""
     return parser.get(section, option, fallback=fallback).strip()
 
 
 def _ini_int(parser: configparser.ConfigParser, section: str, option: str, fallback: int) -> int:
+    """Read an integer from configuration.ini.
+
+    USE CASE:
+      - Used for limits like concurrency, retries, batch sizes.
+      - Raises a readable error if the raw value is not a number, so you
+        know exactly which section/option to fix.
+    """
     raw = parser.get(section, option, fallback=str(fallback)).strip()
     try:
         return int(raw)
@@ -75,6 +147,12 @@ def _ini_int(parser: configparser.ConfigParser, section: str, option: str, fallb
 
 
 def _ini_float(parser: configparser.ConfigParser, section: str, option: str, fallback: float) -> float:
+    """Read a float from configuration.ini.
+
+    USE CASE:
+      - Used for durations and timing like timeout_sec and rate_limit_sec.
+      - Raises a readable error if the raw value is not a number.
+    """
     raw = parser.get(section, option, fallback=str(fallback)).strip()
     try:
         return float(raw)
@@ -84,57 +162,80 @@ def _ini_float(parser: configparser.ConfigParser, section: str, option: str, fal
 
 @dataclass(slots=True, frozen=True)
 class SourceDefaults:
-    """Default connector values and validation rules loaded from configuration.ini."""
+    """Default connector values shared by every source in sources.yaml.
 
-    method                  : HttpMethod      = "GET"
-    rate_limit_sec          : float           = 0.0
-    wait_timeout_sec        : float           = 20.0
-    min_wait_timeout_sec    : float           = 1.0
-    poll_interval_sec       : int             = 3600
-    pagination_mode         : str             = "none"
-    pagination_max_pages    : int             = 1
-    category                : str             = "remote_job_board"
-    remote_scope            : str             = "unknown"
-    policy_status           : str             = "unknown"
-    usage_scope             : str             = "personal_digest"
-    allowed_source_types    : tuple[str, ...] = ("rss", "json", "selenium")
-    allowed_methods         : tuple[str, ...] = ("GET", "POST")
-    allowed_pagination_modes: tuple[str, ...] = ("none", "page", "offset", "cursor")
-    allowed_policy_states   : tuple[str, ...] = ("verified", "review_required", "blocked", "unknown")
-    blocked_policy_states   : tuple[str, ...] = ("blocked", "review_required", "unknown")
+    WHO USES IT:
+      - load_registry() applies these defaults when a YAML row omits a field.
+
+    HOW TO TWEAK IT:
+      - Edit configuration.ini sections [source_defaults] and [registry].
+      - Do NOT edit this class directly unless you are changing a hard floor.
+
+    NOTABLE FIELDS:
+      - allowed_* tuple: hard allowlists. Any row that violates them is rejected.
+      - blocked_policy_states: any source matching one of these is disabled.
+    """
+
+    method                   : HttpMethod      = "GET"
+    rate_limit_sec           : float           = 0.0
+    wait_timeout_sec         : float           = 20.0
+    min_wait_timeout_sec     : float           = 1.0
+    poll_interval_sec        : int             = 3600
+    pagination_mode          : str             = "none"
+    pagination_max_pages     : int             = 1
+    category                 : str             = "remote_job_board"
+    remote_scope             : str             = "unknown"
+    policy_status            : str             = "unknown"
+    usage_scope              : str             = "personal_digest"
+    allowed_source_types     : tuple[str, ...] = ("rss", "json", "selenium")
+    allowed_methods          : tuple[str, ...] = ("GET", "POST")
+    allowed_pagination_modes : tuple[str, ...] = ("none", "page", "offset", "cursor")
+    allowed_policy_states    : tuple[str, ...] = ("verified", "review_required", "blocked", "unknown")
+    blocked_policy_states    : tuple[str, ...] = ("blocked", "review_required", "unknown")
 
     @classmethod
     def from_ini(cls, parser: configparser.ConfigParser) -> SourceDefaults:
+        """Build SourceDefaults from a loaded configuration.ini parser.
+
+        ORDER OF VALIDATION:
+          1. Read allowed_methods from [registry]. Must be a CSV.
+          2. Read default_method from [source_defaults]. It must appear in allowed_methods,
+             otherwise the whole file raises, so misconfig is loud.
+          3. Read numeric defaults with safe parsing helpers.
+
+        RETURNS:
+          A frozen SourceDefaults instance, safe to share across threads.
+        """
         allowed_methods = tuple(
             item.upper()
             for item in _parse_csv(_ini_str(parser, "registry", "allowed_methods", "GET, POST"))
         )
-        default_method  = _ini_str(parser, "source_defaults", "method", "GET").upper()
+        default_method = _ini_str(parser, "source_defaults", "method", "GET").upper()
         if default_method not in allowed_methods:
             raise ValueError(
                 f"Invalid default method {default_method!r} in configuration.ini [source_defaults]"
             )
 
         return cls(
-            method                  = default_method,  # type: ignore[arg-type]
-            rate_limit_sec          = _ini_float(parser, "source_defaults", "rate_limit_sec", 0.0),
-            wait_timeout_sec        = _ini_float(parser, "source_defaults", "wait_timeout_sec", 20.0),
-            min_wait_timeout_sec    = _ini_float(parser, "source_defaults", "min_wait_timeout_sec", 1.0),
-            poll_interval_sec       = _ini_int(parser, "source_defaults", "poll_interval_sec", 3600),
-            pagination_mode         = _ini_str(parser, "source_defaults", "pagination_mode", "none"),
-            pagination_max_pages    = _ini_int(parser, "source_defaults", "pagination_max_pages", 1),
-            category                = _ini_str(parser, "source_defaults", "category", "remote_job_board"),
-            remote_scope            = _ini_str(parser, "source_defaults", "remote_scope", "unknown"),
-            policy_status           = _ini_str(parser, "source_defaults", "policy_status", "unknown"),
-            usage_scope             = _ini_str(parser, "source_defaults", "usage_scope", "personal_digest"),
-            allowed_source_types    = _parse_csv(
+            method                   = default_method,  # type: ignore[arg-type]
+            rate_limit_sec           = _ini_float(parser, "source_defaults", "rate_limit_sec", 0.0),
+            wait_timeout_sec         = _ini_float(parser, "source_defaults", "wait_timeout_sec", 20.0),
+            min_wait_timeout_sec     = _ini_float(parser, "source_defaults", "min_wait_timeout_sec", 1.0),
+            poll_interval_sec        = _ini_int(parser, "source_defaults", "poll_interval_sec", 3600),
+            pagination_mode          = _ini_str(parser, "source_defaults", "pagination_mode", "none"),
+            pagination_max_pages     = _ini_int(parser, "source_defaults", "pagination_max_pages", 1),
+            category                 = _ini_str(parser, "source_defaults", "category", "remote_job_board"),
+            remote_scope             = _ini_str(parser, "source_defaults", "remote_scope", "unknown"),
+            policy_status            = _ini_str(parser, "source_defaults", "policy_status", "unknown"),
+            usage_scope              = _ini_str(parser, "source_defaults", "usage_scope", "personal_digest"),
+            allowed_source_types     = _parse_csv(
                 _ini_str(parser, "registry", "allowed_source_types", "rss, json, selenium")
             ),
-            allowed_methods         = allowed_methods,
-            allowed_pagination_modes= _parse_csv(
+            allowed_methods          = allowed_methods,
+            allowed_pagination_modes = _parse_csv(
                 _ini_str(parser, "registry", "allowed_pagination_modes", "none, page, offset, cursor")
             ),
-            allowed_policy_states   = _parse_csv(
+            allowed_policy_states    = _parse_csv(
                 _ini_str(
                     parser,
                     "registry",
@@ -142,7 +243,7 @@ class SourceDefaults:
                     "verified, review_required, blocked, unknown",
                 )
             ),
-            blocked_policy_states   = _parse_csv(
+            blocked_policy_states    = _parse_csv(
                 _ini_str(
                     parser,
                     "registry",
@@ -155,52 +256,81 @@ class SourceDefaults:
 
 @dataclass(slots=True, frozen=True)
 class SourceConfig:
-    """One declarative connector definition."""
+    """One fully validated job source (one YAML row from sources.yaml).
 
-    name                  : str
-    type                  : SourceType
-    url                   : str
-    enabled               : bool            = True
-    rate_limit_sec        : float           = 0.0
-    adapter               : str | None      = None
-    source_group          : str | None      = None
-    company_name          : str | None      = None
-    requires_env          : str | None      = None
-    requires_env_all      : list[str]       = field(default_factory=list)
-    url_env               : str | None      = None
-    item_selector         : str | None      = None
-    title_selector        : str | None      = None
-    company_selector      : str | None      = None
-    link_selector         : str | None      = None
-    desc_selector         : str | None      = None
-    detail_page           : bool            = False
-    wait_timeout_sec      : float           = 20.0
-    method                : HttpMethod      = "GET"
-    headers               : dict[str, str]  = field(default_factory=dict)
-    params                : dict[str, Any]  = field(default_factory=dict)
-    body                  : dict[str, Any]  = field(default_factory=dict)
-    auth                  : dict[str, Any]  = field(default_factory=dict)
-    response_path         : str | None      = None
-    field_map             : dict[str, str]  = field(default_factory=dict)
-    pagination            : dict[str, Any]  = field(default_factory=dict)
-    poll_interval_sec     : int             = 3600
-    max_requests_per_day  : int | None      = None
-    category              : str             = "remote_job_board"
-    remote_scope          : str             = "unknown"
-    country_codes         : list[str]       = field(default_factory=list)
-    attribution_name      : str | None      = None
-    attribution_url       : str | None      = None
-    attribution_required  : bool            = False
-    policy_url            : str | None      = None
-    policy_status         : str             = "unknown"
-    usage_scope           : str             = "personal_digest"
-    redistribution_allowed: bool            = False
-    disabled_reason       : str | None      = None
-    blocked_policy_states : tuple[str, ...] = ("blocked", "review_required", "unknown")
+    HOW TO READ THE FIELDS:
+      - Identity: name, type, url, adapter, source_group, company_name.
+      - Gatekeeping: enabled, requires_env, requires_env_all, url_env, auth,
+                     policy_status, blocked_policy_states.
+      - Request shaping: method, headers, params, body, auth, wait_timeout_sec.
+      - Response parsing: response_path, field_map, item_selector,
+                          title_selector, company_selector, link_selector,
+                          desc_selector, detail_page.
+      - Polling and quota: poll_interval_sec, max_requests_per_day,
+                          rate_limit_sec, pagination.
+      - Compliance and attribution: policy_url, usage_scope,
+                                    attribution_*, redistribution_allowed.
+    """
+
+    name                   : str
+    type                   : SourceType
+    url                    : str
+    enabled                : bool             = True
+    rate_limit_sec         : float            = 0.0
+    adapter                : str | None       = None
+    source_group           : str | None       = None
+    company_name           : str | None       = None
+    requires_env           : str | None       = None
+    requires_env_all       : list[str]        = field(default_factory=list)
+    url_env                : str | None       = None
+    item_selector          : str | None       = None
+    title_selector         : str | None       = None
+    company_selector       : str | None       = None
+    link_selector          : str | None       = None
+    desc_selector          : str | None       = None
+    detail_page            : bool             = False
+    wait_timeout_sec       : float            = 20.0
+    method                 : HttpMethod       = "GET"
+    headers                : dict[str, str]   = field(default_factory=dict)
+    params                 : dict[str, Any]   = field(default_factory=dict)
+    body                   : dict[str, Any]   = field(default_factory=dict)
+    auth                   : dict[str, Any]   = field(default_factory=dict)
+    response_path          : str | None       = None
+    field_map              : dict[str, str]   = field(default_factory=dict)
+    pagination             : dict[str, Any]   = field(default_factory=dict)
+    poll_interval_sec      : int              = 3600
+    max_requests_per_day   : int | None       = None
+    category               : str              = "remote_job_board"
+    remote_scope           : str              = "unknown"
+    country_codes          : list[str]        = field(default_factory=list)
+    attribution_name       : str | None       = None
+    attribution_url        : str | None       = None
+    attribution_required   : bool             = False
+    policy_url             : str | None       = None
+    policy_status          : str              = "unknown"
+    usage_scope            : str              = "personal_digest"
+    redistribution_allowed : bool             = False
+    disabled_reason        : str | None       = None
+    blocked_policy_states  : tuple[str, ...]  = ("blocked", "review_required", "unknown")
 
     @property
     def missing_environment(self) -> tuple[str, ...]:
-        """Names of required environment variables that are not configured (never values)."""
+        """Return the names of required environment variables that are NOT set.
+
+        WHY THIS EXISTS:
+          - You need a safe way to tell the user "these secrets are missing"
+            without ever printing their values.
+
+        WHAT IT CHECKS:
+          - requires_env          (single var name).
+          - requires_env_all      (list of var names, all must be set).
+          - url_env               (env var that supplies the URL).
+          - auth["env"]           (env var that supplies the auth token).
+
+        USE CASE:
+          - Before polling a source, call this. If it returns a non-empty tuple,
+            skip the source and log the missing names.
+        """
         names = list(self.requires_env_all)
         if self.requires_env:
             names.append(self.requires_env)
@@ -213,7 +343,18 @@ class SourceConfig:
 
     @property
     def request_ready(self) -> bool:
-        """Whether the source passed configuration, credential, and policy gates."""
+        """One-shot gate that says whether this source may be polled right now.
+
+        THREE GATES (all must pass):
+          1. enabled is True.
+          2. policy_status is NOT in blocked_policy_states.
+          3. No required env vars are missing.
+
+        USE CASE:
+          - In your fetch loop, do: if not src.request_ready: continue.
+          - It will already have been enforced at load time, but keeping it here
+            lets you re-check later if env vars changed at runtime.
+        """
         if not self.enabled or self.policy_status in self.blocked_policy_states:
             return False
         return not self.missing_environment
@@ -221,6 +362,23 @@ class SourceConfig:
 
 @dataclass(slots=True, frozen=True)
 class Settings:
+    """Immutable runtime configuration for the whole engine.
+
+    BUILD IT ONCE:
+      settings = Settings.from_env()
+
+    WHAT YOU CAN READ FROM IT:
+      - root_dir, config_file, sources_file, artifacts_dir, profile_file.
+      - neon_ingest_url, ingest_api_key, applier_api_key.
+      - HTTP knobs: timeout_sec, concurrency, retries.
+      - Ingest knobs: batch_size.
+      - log_level.
+      - source_defaults (the SourceDefaults applied to every YAML row).
+
+    WHY IMMUTABLE:
+      - Config should not change after startup, so all callers see the same view.
+    """
+
     root_dir        : Path
     config_file     : Path
     sources_file    : Path
@@ -242,8 +400,32 @@ class Settings:
         root_dir   : Path | None = None,
         config_file: Path | None = None,
     ) -> Settings:
+        """Build a Settings object from environment variables plus configuration.ini.
+
+        PRECEDENCE (highest wins):
+          1. Explicit argument (config_file, root_dir).
+          2. Environment variable (OCCUPY_CONFIG_FILE, HTTP_TIMEOUT_SEC, ...).
+          3. configuration.ini value.
+          4. Hardcoded default in this file.
+
+        CLAMPING:
+          - timeout_sec is clamped to a minimum of 1.0.
+          - concurrency is clamped to [1, max_concurrency from ini].
+          - retries is clamped to [0, max_retries from ini].
+          - batch_size is clamped to [min_batch, max_batch from ini].
+
+        WHY CLAMP:
+          - A bad environment variable (for example, HTTP_CONCURRENCY=99999)
+            should not be allowed to overload the API or leak sockets.
+
+        USE CASE:
+          - Top of your pipeline: settings = Settings.from_env()
+          - Do not edit fields after creation; build a new one if you need a variant.
+        """
         root            = (root_dir or Path.cwd()).resolve()
         config_override = os.getenv("OCCUPY_CONFIG_FILE")
+
+        # Pick which configuration.ini to load.
         if config_file is not None:
             resolved_config = _resolve_path(root, str(config_file))
             if not resolved_config.is_file():
@@ -255,13 +437,14 @@ class Settings:
         else:
             resolved_config = root / "configuration.ini"
             if not resolved_config.is_file():
+                # Fallback to the repo-root configuration.ini relative to this module.
                 repo_fallback = Path(__file__).resolve().parent.parent / "configuration.ini"
                 if repo_fallback.is_file():
                     resolved_config = repo_fallback
 
         parser = _load_ini_parser(resolved_config)
 
-        # Paths: environment override > configuration.ini
+        # Paths: environment override > configuration.ini.
         raw_sources   = os.getenv("OCCUPY_SOURCES_FILE") or _ini_str(
             parser, "paths", "sources_file", "config/sources.yaml"
         )
@@ -272,7 +455,7 @@ class Settings:
             parser, "paths", "candidate_profile_file", "config/candidate_profile.yaml"
         )
 
-        # HTTP settings & bounds from configuration.ini
+        # HTTP bounds (ini) then env override.
         ini_timeout     = _ini_float(parser, "http", "timeout_sec", 20.0)
         ini_concurrency = _ini_int(parser, "http", "concurrency", 5)
         max_concurrency = _ini_int(parser, "http", "max_concurrency", 5)
@@ -283,39 +466,51 @@ class Settings:
         raw_concurrency = int(os.getenv("HTTP_CONCURRENCY", str(ini_concurrency)))
         raw_retries     = int(os.getenv("HTTP_RETRIES", str(ini_retries)))
 
-        # Ingest settings & bounds from configuration.ini
+        # Ingest batch bounds (ini) then env override.
         ini_batch = _ini_int(parser, "ingest", "batch_size", 50)
         min_batch = _ini_int(parser, "ingest", "min_batch_size", 1)
         max_batch = _ini_int(parser, "ingest", "max_batch_size", 100)
         raw_batch = int(os.getenv("INGEST_BATCH_SIZE", str(ini_batch)))
 
-        # Logging: unified under [logging] level, with fallback to legacy LOG_VERBOSE
+        # Logging: unified under [logging] level, with fallback to legacy LOG_VERBOSE.
         ini_log_level      = _ini_str(parser, "logging", "level", "INFO")
         resolved_log_level = (
             os.getenv("LOG_LEVEL") or os.getenv("LOG_VERBOSE") or ini_log_level
         ).strip().upper()
 
         return cls(
-            root_dir        = root,
-            config_file     = resolved_config,
-            sources_file    = _resolve_path(root, raw_sources),
-            artifacts_dir   = _resolve_path(root, raw_artifacts),
-            neon_ingest_url = os.getenv("NEON_INGEST_URL"),
-            ingest_api_key  = os.getenv("INGEST_API_KEY"),
-            applier_api_key = os.getenv("APPLIER_API_KEY"),
-            profile_file    = _resolve_path(root, raw_profile),
-            http_timeout_sec= max(1.0, http_timeout),
-            http_concurrency= min(max_concurrency, max(1, raw_concurrency)),
-            http_retries    = min(max_retries, max(0, raw_retries)),
-            batch_size      = max(min_batch, min(max_batch, raw_batch)),
-            log_level       = resolved_log_level,
-            source_defaults = SourceDefaults.from_ini(parser))
+            root_dir         = root,
+            config_file      = resolved_config,
+            sources_file     = _resolve_path(root, raw_sources),
+            artifacts_dir    = _resolve_path(root, raw_artifacts),
+            neon_ingest_url  = os.getenv("NEON_INGEST_URL"),
+            ingest_api_key   = os.getenv("INGEST_API_KEY"),
+            applier_api_key  = os.getenv("APPLIER_API_KEY"),
+            profile_file     = _resolve_path(root, raw_profile),
+            http_timeout_sec = max(1.0, http_timeout),
+            http_concurrency = min(max_concurrency, max(1, raw_concurrency)),
+            http_retries     = min(max_retries, max(0, raw_retries)),
+            batch_size       = max(min_batch, min(max_batch, raw_batch)),
+            log_level        = resolved_log_level,
+            source_defaults  = SourceDefaults.from_ini(parser),
+        )
 
 
 def _resolve_source_defaults(
     registry_path: Path,
     settings     : Settings | None = None,
 ) -> SourceDefaults:
+    """Find SourceDefaults even when the caller did not build Settings first.
+
+    ORDER OF LOOKUP:
+      1. Reuse settings.source_defaults if a Settings instance was passed.
+      2. Otherwise, look for configuration.ini one level above the registry folder.
+      3. Otherwise, look in the current working directory.
+
+    USE CASE:
+      - When you call load_registry() without Settings, this helper still
+        picks up the same defaults from configuration.ini.
+    """
     if settings is not None:
         return settings.source_defaults
     candidate_ini = registry_path.resolve().parent.parent / "configuration.ini"
@@ -328,7 +523,30 @@ def load_registry(
     path    : Path,
     settings: Settings | None = None,
 ) -> tuple[list[SourceConfig], dict[str, list[str]]]:
-    """Load and validate connector definitions and digest keyword taxonomy."""
+    """Load and validate every source row from sources.yaml.
+
+    STEPS:
+      1. Read YAML. Root must be a mapping.
+      2. sources must be a list of mappings.
+      3. For each row:
+         - Expand ${ENV} placeholders.
+         - Reject empty or duplicate name.
+         - Validate type and url.
+         - Validate requires_env_all shape.
+         - Compute enabled by combining YAML, env availability and policy.
+         - Validate method and pagination.
+         - Build a SourceConfig.
+      4. Read tag_keywords (mapping of group name to list of terms).
+      5. Return (sources, tag_keywords).
+
+    WHY ENFORCE HARD REJECTIONS:
+      - Misconfigured sources silently polling is worse than a loud error.
+      - Anything unsafe (policy, method, url) is rejected with a specific message.
+
+    USE CASE:
+      - sources, tags = load_registry(settings.sources_file, settings=settings)
+      - Use tag_keywords later to tag jobs by matching terms in the title/description.
+    """
     if not path.is_file():
         raise FileNotFoundError(f"Source registry not found: {path}")
 
@@ -344,25 +562,30 @@ def load_registry(
 
     sources: list[SourceConfig] = list()
     names  : set[str]           = set()
+
     for index, original in enumerate(source_rows):
         if not isinstance(original, dict):
             raise ValueError(f"sources[{index}] must be a mapping")
+        # Expand ${ENV} placeholders before validation.
         row  = _expand_value(original)
         name = str(row.get("name", "")).strip()
         if not name or name in names:
             raise ValueError(f"sources[{index}] has an empty or duplicate name: {name!r}")
         names.add(name)
 
+        # Validate type against the allowlist.
         source_type = row.get("type")
         if source_type not in defaults.allowed_source_types:
             raise ValueError(f"Source {name!r} has unsupported type {source_type!r}")
 
+        # URL can come from YAML or from an env var. Env var wins if set.
         url_env         = str(row["url_env"]) if row.get("url_env") else None
         environment_url = os.getenv(url_env, "").strip() if url_env else ""
         url             = environment_url or str(row.get("url", "")).strip()
         if not url.startswith(("http://", "https://")):
             raise ValueError(f"Source {name!r} must have an absolute HTTP(S) url")
 
+        # requires_env_all must be a list of non-empty strings.
         required_env     = row.get("requires_env")
         required_env_all = row.get("requires_env_all", list())
         if not isinstance(required_env_all, list) or not all(
@@ -372,6 +595,7 @@ def load_registry(
                 f"Source {name!r} requires_env_all must be a list of non-empty environment variable names"
             )
 
+        # Compute environment readiness by checking every required env var.
         auth              = _as_mapping(row.get("auth"), "auth", name)
         auth_env          = auth.get("env")
         environment_ready = not required_env or bool(os.getenv(str(required_env)))
@@ -383,6 +607,7 @@ def load_registry(
         if auth_env:
             environment_ready = environment_ready and bool(os.getenv(str(auth_env)))
 
+        # Policy check must happen before enabled is finalized.
         policy_status = str(row.get("policy_status", defaults.policy_status))
         if policy_status not in defaults.allowed_policy_states:
             raise ValueError(f"Source {name!r} has invalid policy_status {policy_status!r}")
@@ -391,12 +616,14 @@ def load_registry(
         if policy_status in defaults.blocked_policy_states:
             enabled = False
 
+        # Method must be in the allowlist.
         method = str(row.get("method", defaults.method)).upper()
         if method not in defaults.allowed_methods:
             raise ValueError(
                 f"Source {name!r} method must be one of {defaults.allowed_methods}"
             )
 
+        # Pagination mode and max_pages checks.
         pagination = _as_mapping(row.get("pagination"), "pagination", name)
         mode       = pagination.get("mode", defaults.pagination_mode)
         if mode not in defaults.allowed_pagination_modes:
@@ -404,76 +631,77 @@ def load_registry(
         if int(pagination.get("max_pages", defaults.pagination_max_pages)) < 1:
             raise ValueError(f"Source {name!r} pagination.max_pages must be at least 1")
 
+        # Coerce structured request-building sections to mappings.
         headers   = _as_mapping(row.get("headers"), "headers", name)
         params    = _as_mapping(row.get("params"), "params", name)
         body      = _as_mapping(row.get("body"), "body", name)
         field_map = _as_mapping(row.get("field_map"), "field_map", name)
 
         sources.append(SourceConfig(
-        name                  = name,
-        type                  = source_type,  # type: ignore[arg-type]
-        url                   = url,
-        enabled               = enabled,
-        rate_limit_sec        = max(0.0, float(row.get("rate_limit_sec", defaults.rate_limit_sec))),
-        adapter               = str(row["adapter"]) if row.get("adapter") else None,
-        source_group          = str(row["source_group"]) if row.get("source_group") else None,
-        company_name          = str(row["company_name"]) if row.get("company_name") else None,
-        requires_env          = str(required_env) if required_env else None,
-        requires_env_all      = [str(item) for item in required_env_all],
-        url_env               = url_env,
-        item_selector         = str(row["item_selector"]) if row.get("item_selector") else None,
-        title_selector        = str(row["title_selector"]) if row.get("title_selector") else None,
-        company_selector      = (
-            str(row["company_selector"]) if row.get("company_selector") else None
-        ),
-        link_selector         = str(row["link_selector"]) if row.get("link_selector") else None,
-        desc_selector         = str(row["desc_selector"]) if row.get("desc_selector") else None,
-        detail_page           = bool(row.get("detail_page", False)),
-        wait_timeout_sec      = max(
-            defaults.min_wait_timeout_sec,
-            float(row.get("wait_timeout_sec", defaults.wait_timeout_sec)),
-        ),
-        method                = method,  # type: ignore[arg-type]
-        headers               = {str(key): str(value) for key, value in headers.items()},
-        params                = params,
-        body                  = body,
-        auth                  = auth,
-        response_path         = str(row["response_path"]) if row.get("response_path") else None,
-        field_map             = {str(key): str(value) for key, value in field_map.items()},
-        pagination            = pagination,
-        poll_interval_sec     = max(
-            0, int(row.get("poll_interval_sec", defaults.poll_interval_sec))
-        ),
-        max_requests_per_day  = (
-            int(row["max_requests_per_day"])
-            if row.get("max_requests_per_day") is not None
-            else None
-        ),
-        category              = str(row.get("category", defaults.category)),
-        remote_scope          = str(row.get("remote_scope", defaults.remote_scope)),
-        country_codes         = (
-            [str(code).upper() for code in row.get("country_codes", list())]
-            if isinstance(row.get("country_codes", list()), list)
-            else list()
-        ),
-        attribution_name      = (
-            str(row["attribution_name"]) if row.get("attribution_name") else None
-        ),
-        attribution_url       = (
-            str(row["attribution_url"]) if row.get("attribution_url") else None
-        ),
-        attribution_required  = bool(row.get("attribution_required", False)),
-        policy_url            = str(row["policy_url"]) if row.get("policy_url") else None,
-        policy_status         = policy_status,
-        usage_scope           = str(row.get("usage_scope", defaults.usage_scope)),
-        redistribution_allowed= bool(row.get("redistribution_allowed", False)),
-        disabled_reason       = (
-            str(row["disabled_reason"]) if row.get("disabled_reason") else None
-        ),
-        blocked_policy_states = defaults.blocked_policy_states,
-            )
-        )
+            name                   = name,
+            type                   = source_type,  # type: ignore[arg-type]
+            url                    = url,
+            enabled                = enabled,
+            rate_limit_sec         = max(0.0, float(row.get("rate_limit_sec", defaults.rate_limit_sec))),
+            adapter                = str(row["adapter"]) if row.get("adapter") else None,
+            source_group           = str(row["source_group"]) if row.get("source_group") else None,
+            company_name           = str(row["company_name"]) if row.get("company_name") else None,
+            requires_env           = str(required_env) if required_env else None,
+            requires_env_all       = [str(item) for item in required_env_all],
+            url_env                = url_env,
+            item_selector          = str(row["item_selector"]) if row.get("item_selector") else None,
+            title_selector         = str(row["title_selector"]) if row.get("title_selector") else None,
+            company_selector       = (
+                str(row["company_selector"]) if row.get("company_selector") else None
+            ),
+            link_selector          = str(row["link_selector"]) if row.get("link_selector") else None,
+            desc_selector          = str(row["desc_selector"]) if row.get("desc_selector") else None,
+            detail_page            = bool(row.get("detail_page", False)),
+            wait_timeout_sec       = max(
+                defaults.min_wait_timeout_sec,
+                float(row.get("wait_timeout_sec", defaults.wait_timeout_sec)),
+            ),
+            method                 = method,  # type: ignore[arg-type]
+            headers                = {str(key): str(value) for key, value in headers.items()},
+            params                 = params,
+            body                   = body,
+            auth                   = auth,
+            response_path          = str(row["response_path"]) if row.get("response_path") else None,
+            field_map              = {str(key): str(value) for key, value in field_map.items()},
+            pagination             = pagination,
+            poll_interval_sec      = max(
+                0, int(row.get("poll_interval_sec", defaults.poll_interval_sec))
+            ),
+            max_requests_per_day   = (
+                int(row["max_requests_per_day"])
+                if row.get("max_requests_per_day") is not None
+                else None
+            ),
+            category               = str(row.get("category", defaults.category)),
+            remote_scope           = str(row.get("remote_scope", defaults.remote_scope)),
+            country_codes          = (
+                [str(code).upper() for code in row.get("country_codes", list())]
+                if isinstance(row.get("country_codes", list()), list)
+                else list()
+            ),
+            attribution_name       = (
+                str(row["attribution_name"]) if row.get("attribution_name") else None
+            ),
+            attribution_url        = (
+                str(row["attribution_url"]) if row.get("attribution_url") else None
+            ),
+            attribution_required   = bool(row.get("attribution_required", False)),
+            policy_url             = str(row["policy_url"]) if row.get("policy_url") else None,
+            policy_status          = policy_status,
+            usage_scope            = str(row.get("usage_scope", defaults.usage_scope)),
+            redistribution_allowed = bool(row.get("redistribution_allowed", False)),
+            disabled_reason        = (
+                str(row["disabled_reason"]) if row.get("disabled_reason") else None
+            ),
+            blocked_policy_states  = defaults.blocked_policy_states,
+        ))
 
+    # tag_keywords: mapping of group name to list of casefolded search terms.
     tags_value = loaded.get("tag_keywords", dict())
     if not isinstance(tags_value, dict):
         raise ValueError("tag_keywords must be a YAML mapping")
@@ -483,8 +711,22 @@ def load_registry(
             raise ValueError(f"tag_keywords.{key} must be a list of strings")
         tag_keywords[str(key)] = [term.casefold().strip() for term in terms if term.strip()]
     return sources, tag_keywords
-    
+
+
 if __name__ == "__main__":
+    """Simple manual smoke test. Run: python config.py
+
+    WHAT IT PRINTS:
+      - Which configuration.ini was found.
+      - Which sources.yaml was found.
+      - Effective log level, HTTP settings, batch size.
+      - Default scope and policy.
+      - Number of sources and how many are request_ready.
+
+    USE THIS WHEN:
+      - You just edited configuration.ini or sources.yaml.
+      - You want to confirm your env vars are actually being read.
+    """
     settings = Settings.from_env()
 
     assert settings.http_concurrency >= 1

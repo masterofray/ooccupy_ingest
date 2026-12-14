@@ -1,5 +1,25 @@
 #!/usr/bin/env python3
-"""Explainable job-record quality assessment and source-level quality telemetry."""
+"""Explainable job-record quality assessment and source-level quality telemetry.
+
+WHAT THIS FILE DOES (big picture):
+  - Scores each job listing from 0 to 100 based on how complete and clean it is.
+  - Records a list of flags per job (for example "missing_title").
+  - Tells you which flags are CRITICAL (the job should be rejected or fixed).
+  - Groups per-source stats (average score, valid/rejected counts, issue counts,
+    and a schema signature for drift detection).
+
+DESIGN RULE:
+  "Missing optional data" is not the same as "invalid data".
+  A short description lowers the score but stays a valid record.
+  An empty title makes the record invalid and critical.
+
+HOW TO USE:
+  from ..core import JobRecord
+  from ..pipeline.quality import apply_quality_assessments
+
+  report = apply_quality_assessments(jobs)
+  # report["by_source"]["remotive"]["quality_avg_score"] is your source health.
+"""
 
 from __future__ import annotations
 __author__     = "Aryanto"
@@ -21,9 +41,11 @@ from dataclasses import dataclass, field
 from collections import Counter, defaultdict
 
 try:
-    from ..core import JobRecord
+    from ..configs import logger
+    from ..core    import JobRecord
 except ImportError:
-    # Failover model when running this module standalone outside the parent package
+    # Fallback local definition so this file works standalone for tests
+    # when the parent package is not importable. Keep in sync with ..core.JobRecord.
     @dataclass
     class JobRecord:  # type: ignore[no-redef]
         source          : str                  = "unknown"
@@ -45,26 +67,36 @@ except ImportError:
         raw_meta        : dict[str, Any] | Any = field(default_factory=dict)
 
 
-# Scoring weights and threshold constants for job quality evaluation
+# --------------------------------------------------------------------------
+# Score weights. Sum is intentionally above 100 so we can cap at SCORE_MAX_CAP.
+# Some checks can never all fire at once, so a "full" record still hits 100.
+#
+# Title, company, url, description, published_at, location form the base.
+# Apply URL, tags, and salary are additive extras.
+# --------------------------------------------------------------------------
 SCORE_MAX_CAP            : int = 100
 WEIGHT_TITLE             : int = 18
 WEIGHT_COMPANY           : int = 18
 WEIGHT_URL               : int = 18
-WEIGHT_DESC_FULL         : int = 18
-WEIGHT_DESC_MEDIUM       : int = 13
-WEIGHT_DESC_SHORT        : int = 8
+WEIGHT_DESC_FULL         : int = 18   # description >= DESC_LEN_FULL chars
+WEIGHT_DESC_MEDIUM       : int = 13   # description >= DESC_LEN_MEDIUM chars
+WEIGHT_DESC_SHORT        : int = 8    # description >= DESC_LEN_SHORT chars
 WEIGHT_PUBLISHED_AT      : int = 8
 WEIGHT_LOCATION          : int = 7
-WEIGHT_APPLY_URL_FULL    : int = 7
-WEIGHT_APPLY_URL_PARTIAL : int = 3
+WEIGHT_APPLY_URL_FULL    : int = 7    # apply_url is a valid HTTP(S) URL
+WEIGHT_APPLY_URL_PARTIAL : int = 3    # apply_url exists but is relative or malformed
 WEIGHT_TAGS              : int = 4
 WEIGHT_SALARY            : int = 5
 DESC_LEN_FULL            : int = 500
 DESC_LEN_MEDIUM          : int = 160
 DESC_LEN_SHORT           : int = 40
-INVALID_COMPANY_TOKENS   : frozenset[str] = frozenset({"unknown", "n a", "n/a", "none", "null", "-"})
-INVALID_LOCATION_TOKENS  : frozenset[str] = frozenset({"unspecified", "unknown", "n/a", "none", "null"})
-CRITICAL_FLAGS           : frozenset[str] = frozenset({
+
+# Values that should NOT be treated as a real company name.
+INVALID_COMPANY_TOKENS : frozenset[str] = frozenset({"unknown", "n a", "n/a", "none", "null", "-"})
+# Values that should NOT be treated as a real location.
+INVALID_LOCATION_TOKENS: frozenset[str] = frozenset({"unspecified", "unknown", "n/a", "none", "null"})
+# Flags that make a record unusable. Any one of these marks the record critical.
+CRITICAL_FLAGS         : frozenset[str] = frozenset({
     "missing_title",
     "invalid_job_url",
     "assessment_fallback_error",
@@ -73,21 +105,40 @@ CRITICAL_FLAGS           : frozenset[str] = frozenset({
 
 @dataclass(slots=True, frozen=True)
 class QualityAssessment:
+    """Immutable result of one job quality evaluation.
+
+    FIELDS:
+      score     Integer from 0 to 100.
+      flags     Tuple of issue names (for example "missing_title").
+      critical  True if at least one CRITICAL_FLAGS entry is present.
+
+    HOW TO USE:
+      result = assess_job_quality(job)
+      if result.critical:
+          reject(job)
+      else:
+          save(job)
+    """
     score    : int
     flags    : tuple[str, ...]
     critical : bool
 
     def to_payload(self) -> dict[str, Any]:
-        """Serialize the immutable assessment into a JSON-compatible dictionary."""
+        """Convert to a JSON-compatible dict for storage in raw_meta."""
         return {
-            "score"    : self.score,
-            "flags"    : list(self.flags),
-            "critical" : self.critical,
+            "score"   : self.score,
+            "flags"   : list(self.flags),
+            "critical": self.critical,
         }
 
 
 def _safe_text(value: Any) -> str:
-    """Convert optional or non-string values into a trimmed string safely."""
+    """Trim any value into a string without raising.
+
+    USE CASE:
+      - Scrapers occasionally return None or non-string values.
+      - Use this to normalize before scoring so you never crash on a None.
+    """
     if value is None:
         return ""
     try:
@@ -97,19 +148,31 @@ def _safe_text(value: Any) -> str:
 
 
 def _safe_float(value: Any) -> float | None:
-    """Parse numeric salary bounds safely without raising conversion errors."""
+    """Parse a numeric value into a non-negative float, or None.
+
+    RULES:
+      - None and booleans become None.
+      - Negative values become None.
+      - Non-numeric strings become None.
+    """
     if value is None or isinstance(value, bool):
         return None
     try:
-        parsed : float = float(value)
+        parsed: float = float(value)
         return parsed if parsed >= 0 else None
     except (TypeError, ValueError):
         return None
 
 
 def _is_valid_http_url(url: str) -> bool:
-    """Check whether a URL uses HTTP/HTTPS and contains a non-empty host."""
-    lowered : str = url.casefold()
+    """True if url looks like a usable http or https URL.
+
+    CHECKS:
+      - Starts with https:// and has at least one character after.
+      - Or starts with http:// and has at least one character after.
+      - This does NOT do full RFC validation. It is intentionally cheap.
+    """
+    lowered: str = url.casefold()
     if lowered.startswith("https://"):
         return len(url) > 8
     if lowered.startswith("http://"):
@@ -118,30 +181,61 @@ def _is_valid_http_url(url: str) -> bool:
 
 
 def _normalize_raw_meta(job: JobRecord) -> dict[str, Any]:
-    """Ensure job.raw_meta is always a mutable dictionary, recovering corrupted payloads."""
-    existing : Any = getattr(job, "raw_meta", None)
+    """Guarantee job.raw_meta is a dict, even if a scraper put junk there.
+
+    WHY THIS EXISTS:
+      - Downstream code stores quality results inside raw_meta["quality"].
+      - If raw_meta is a string or None, that write would crash.
+      - This function repairs it once and caches the repair on the record.
+
+    RECOVERY BEHAVIOR:
+      - If raw_meta was a non-dict, its string form (capped at 500 chars)
+        is stored under key "_recovered_raw_meta". Nothing is lost silently.
+    """
+    existing: Any = getattr(job, "raw_meta", None)
     if isinstance(existing, dict):
         return existing
 
-    # Failover: preserve non-dict metadata under a diagnostic key instead of crashing
-    recovered : dict[str, Any] = {}
+    recovered: dict[str, Any] = {}
     if existing is not None:
         recovered["_recovered_raw_meta"] = str(existing)[:500]
 
     try:
         job.raw_meta = recovered
     except Exception:
+        # Frozen or weird record. Caller still gets a working dict.
         pass
     return recovered
 
 
 def assess_job_quality(job: JobRecord) -> QualityAssessment:
-    """Score completeness and consistency; do not mistake missing optional data for invalidity."""
+    """Score one job from 0 to 100 and produce flags.
+
+    SCORING ORDER:
+      1. Title, company, URL (identity layer, worth most).
+      2. Description length tiers (full, medium, short, missing).
+      3. Published timestamp and location.
+      4. Apply URL (full HTTP credit, or partial for relative links).
+      5. Tags.
+      6. Salary bounds and currency consistency.
+
+    WHY ADDITIVE:
+      - Weighted so important identity fields dominate the score.
+      - Missing optional fields lower score but do not fail the record.
+
+    FAILOVER BEHAVIOR:
+      - If any field accessor raises, the whole call returns
+        QualityAssessment(0, ("assessment_fallback_error",), True) so a
+        single broken record does not crash the batch.
+
+    CRITICAL RESULT:
+      - Only flags in CRITICAL_FLAGS set critical=True.
+      - Use this to reject truly unusable records, not just low-scoring ones.
+    """
     try:
         score : int       = 0
         flags : list[str] = []
 
-        # 1. Core identity checks (title, company, canonical job URL)
         title        : str = _safe_text(getattr(job, "title", ""))
         company      : str = _safe_text(getattr(job, "company", ""))
         company_norm : str = _safe_text(getattr(job, "company_norm", "")).casefold()
@@ -162,7 +256,6 @@ def assess_job_quality(job: JobRecord) -> QualityAssessment:
         else:
             flags.append("invalid_job_url")
 
-        # 2. Description richness tiers
         description        : str = _safe_text(getattr(job, "description", ""))
         description_length : int = len(description)
 
@@ -176,7 +269,6 @@ def assess_job_quality(job: JobRecord) -> QualityAssessment:
         else:
             flags.append("missing_or_short_description")
 
-        # 3. Publication timestamp and location checks
         published_at : str = _safe_text(getattr(job, "published_at", ""))
         location     : str = _safe_text(getattr(job, "location", ""))
 
@@ -190,7 +282,6 @@ def assess_job_quality(job: JobRecord) -> QualityAssessment:
         else:
             flags.append("missing_location")
 
-        # 4. Direct apply URL validation (full credit for HTTP/HTTPS, partial for relative links)
         apply_url : str = _safe_text(getattr(job, "apply_url", ""))
         if _is_valid_http_url(apply_url):
             score += WEIGHT_APPLY_URL_FULL
@@ -200,7 +291,6 @@ def assess_job_quality(job: JobRecord) -> QualityAssessment:
         else:
             flags.append("missing_direct_apply_url")
 
-        # 5. Extracted tags check
         raw_tags : Any  = getattr(job, "tags", None)
         has_tags : bool = False
         if isinstance(raw_tags, str):
@@ -213,7 +303,6 @@ def assess_job_quality(job: JobRecord) -> QualityAssessment:
         else:
             flags.append("no_extracted_tags")
 
-        # 6. Salary completeness and consistency checks
         salary_min      : float | None = _safe_float(getattr(job, "salary_min", None))
         salary_max      : float | None = _safe_float(getattr(job, "salary_max", None))
         salary_currency : str          = _safe_text(getattr(job, "salary_currency", ""))
@@ -233,12 +322,26 @@ def assess_job_quality(job: JobRecord) -> QualityAssessment:
         return QualityAssessment(final_score, tuple(flags), critical)
 
     except Exception:
-        # Failover: isolate unexpected record corruption so batch ingestion continues
+        # Isolate unexpected record corruption so the batch keeps going.
         return QualityAssessment(0, ("assessment_fallback_error",), True)
 
 
 def _compute_schema_signature(source_jobs: list[JobRecord]) -> str:
-    """Compute a deterministic SHA-256 schema fingerprint for drift detection."""
+    """Compute a deterministic fingerprint of a source's payload keys.
+
+    WHAT IT DOES:
+      - Collects every source_payload_keys entry across the given jobs.
+      - Sorts the unique set, then hashes it with SHA-256.
+      - Any change to the raw payload structure yields a different signature.
+
+    USE CASE:
+      - Store the hash per source per run in source_quality_runs.
+      - If the latest hash differs from the previous one, mark drift as "changed".
+
+    FALLBACK:
+      - If serialization fails for any reason, returns the hash of the
+        baseline ["normalized-record"] so the caller always gets 64 hex chars.
+    """
     try:
         key_set : set[str] = set()
         for job in source_jobs:
@@ -253,26 +356,57 @@ def _compute_schema_signature(source_jobs: list[JobRecord]) -> str:
         schema_material : str       = json.dumps(source_keys or ["normalized-record"], separators=(",", ":"))
         return hashlib.sha256(schema_material.encode("utf-8")).hexdigest()
     except Exception:
-        # Failover: return baseline normalized signature if metadata serialization fails
         return hashlib.sha256(b'["normalized-record"]').hexdigest()
 
 
 def apply_quality_assessments(jobs: Iterable[JobRecord]) -> dict[str, Any]:
-    """Attach per-job quality metadata and return compact per-source diagnostics."""
+    """Score a batch of jobs and return per-source diagnostics.
+
+    WHAT IT DOES:
+      1. Materializes the iterable once.
+      2. For each job, computes a QualityAssessment.
+      3. Writes job.quality_score, job.quality_flags, and raw_meta["quality"]
+         back onto the record, so downstream code can read them.
+      4. Aggregates counters per source: assessed, valid, rejected,
+         average score, issue counts, and schema signature.
+
+    RETURN SHAPE:
+      {
+        "total"    : <int total jobs>,
+        "by_source": {
+          "<source name>": {
+            "quality_assessed_count": <int>,
+            "quality_valid_count"   : <int>,  # critical=False
+            "quality_rejected_count": <int>,  # critical=True
+            "quality_avg_score"     : <float>,
+            "quality_issue_counts"  : { "<flag>": <count>, ... },
+            "schema_signature"      : "<64 hex chars>"
+          },
+          ...
+        }
+      }
+
+    USE CASE:
+      - Call once after scraping, before ingest.
+      - Log report["by_source"] into ingestion metrics to track data quality
+        over time and detect parser drift.
+    """
     try:
-        materialized : list[JobRecord] = list(jobs) if jobs is not None else []
+        materialized: list[JobRecord] = list(jobs) if jobs is not None else []
     except Exception:
+        logger.error("Oh Bad, materialized is empty!")
         return {"total": 0, "by_source": {}}
 
+    logger.info("Good, The materialized is not Empty!")
     groups       : dict[str, list[QualityAssessment]] = defaultdict(list)
     jobs_by_src  : dict[str, list[JobRecord]]         = defaultdict(list)
     issue_counts : dict[str, Counter[str]]            = defaultdict(Counter)
 
     for job in materialized:
-        source_name : str               = _safe_text(getattr(job, "source", "")) or "unknown_source"
-        assessment  : QualityAssessment = assess_job_quality(job)
+        source_name: str               = _safe_text(getattr(job, "source", "")) or "unknown_source"
+        assessment : QualityAssessment = assess_job_quality(job)
 
-        # Mutate job record safely with failover if raw_meta is missing or corrupted
+        # Mutate the record safely. If raw_meta is broken, we repair it first.
         try:
             job.quality_score = assessment.score
             job.quality_flags = list(assessment.flags)
@@ -285,7 +419,7 @@ def apply_quality_assessments(jobs: Iterable[JobRecord]) -> dict[str, Any]:
         jobs_by_src[source_name].append(job)
         issue_counts[source_name].update(assessment.flags)
 
-    by_source : dict[str, dict[str, Any]] = {}
+    by_source: dict[str, dict[str, Any]] = {}
     for source, assessments in groups.items():
         scores         : list[int] = [item.score for item in assessments]
         assessed_count : int       = len(assessments)
@@ -294,26 +428,37 @@ def apply_quality_assessments(jobs: Iterable[JobRecord]) -> dict[str, Any]:
         avg_score      : float     = round(sum(scores) / assessed_count, 2) if assessed_count else 0.0
 
         by_source[source] = {
-            "quality_assessed_count" : assessed_count,
-            "quality_valid_count"    : valid_count,
-            "quality_rejected_count" : rejected_count,
-            "quality_avg_score"      : avg_score,
-            "quality_issue_counts"   : dict(issue_counts[source]),
-            "schema_signature"       : _compute_schema_signature(jobs_by_src[source]),
+            "quality_assessed_count": assessed_count,
+            "quality_valid_count"   : valid_count,
+            "quality_rejected_count": rejected_count,
+            "quality_avg_score"     : avg_score,
+            "quality_issue_counts"  : dict(issue_counts[source]),
+            "schema_signature"      : _compute_schema_signature(jobs_by_src[source]),
         }
 
     return {
-        "total"     : sum(len(items) for items in groups.values()),
-        "by_source" : by_source,
+        "total"    : sum(len(items) for items in groups.values()),
+        "by_source": by_source,
     }
 
 
 def _run_self_tests() -> None:
-    """Run deterministic self-tests covering normal scoring, edge cases, and failovers."""
+    """Run offline self-tests for scoring, edge cases, and failover paths.
+
+    RUN WITH: python quality.py
+
+    COVERAGE:
+      1. A complete record should hit exactly 100 with zero flags.
+      2. A partial record should score lower but stay non-critical.
+      3. A broken record with corrupted raw_meta should be critical and
+         should recover raw_meta into a dict.
+      4. A record whose getter raises should be isolated as
+         assessment_fallback_error without crashing the batch.
+      5. Empty input returns {"total": 0, "by_source": {}}.
+    """
     long_desc : str = "A" * 520
 
-    # 1. Complete, valid record should achieve maximum capped score (100) with zero flags
-    complete_job : JobRecord = JobRecord(
+    complete_job: JobRecord = JobRecord(
         source          = "remotive",
         title           = "Senior Data Scientist",
         company         = "Acme AI",
@@ -330,8 +475,7 @@ def _run_self_tests() -> None:
         raw_meta        = {"source_payload_keys": ["id", "title", "company", "salary"]},
     )
 
-    # 2. Valid record with missing optional fields (non-critical)
-    partial_job : JobRecord = JobRecord(
+    partial_job: JobRecord = JobRecord(
         source          = "remotive",
         title           = "ML Engineer",
         company         = "Beta Labs",
@@ -346,8 +490,7 @@ def _run_self_tests() -> None:
         raw_meta        = {"source_payload_keys": ["id", "title", "company"]},
     )
 
-    # 3. Critical failure record + corrupted raw_meta (tests failover recovery)
-    broken_job : JobRecord = JobRecord(
+    broken_job: JobRecord = JobRecord(
         source          = "scraped_board",
         title           = "   ",
         company         = "N/A",
@@ -360,22 +503,20 @@ def _run_self_tests() -> None:
         raw_meta        = "corrupted-non-dict-meta",
     )
 
-    # 4. Completely malformed object (tests per-record exception failover)
     class _BrokenRecord:
-        source : str = "corrupt_feed"
+        source: str = "corrupt_feed"
 
         @property
         def title(self) -> str:
             raise RuntimeError("Simulated getter crash")
 
-    report : dict[str, Any] = apply_quality_assessments([
+    report: dict[str, Any] = apply_quality_assessments([
         complete_job,
         partial_job,
         broken_job,
         _BrokenRecord(),  # type: ignore[list-item]
     ])
 
-    # Assertions for individual records
     assert complete_job.quality_score == 100
     assert complete_job.quality_flags == []
     assert complete_job.raw_meta["quality"]["critical"] is False
@@ -395,7 +536,6 @@ def _run_self_tests() -> None:
     assert broken_job.raw_meta["_recovered_raw_meta"] == "corrupted-non-dict-meta"
     assert broken_job.raw_meta["quality"]["critical"] is True
 
-    # Assertions for batch aggregation and failover isolation
     assert report["total"] == 4
     assert report["by_source"]["remotive"]["quality_assessed_count"] == 2
     assert report["by_source"]["remotive"]["quality_valid_count"] == 2
@@ -407,12 +547,12 @@ def _run_self_tests() -> None:
     assert report["by_source"]["corrupt_feed"]["quality_rejected_count"] == 1
     assert report["by_source"]["corrupt_feed"]["quality_issue_counts"] == {"assessment_fallback_error": 1}
 
-    # Empty batch failover check
-    empty_report : dict[str, Any] = apply_quality_assessments([])
+    empty_report: dict[str, Any] = apply_quality_assessments([])
     assert empty_report == {"total": 0, "by_source": {}}
 
     logger.info("[PASS] All quality assessment and failover self-tests succeeded.")
 
 
 if __name__ == "__main__":
+    # Direct run executes the self-tests. Use for a fast local sanity check.
     _run_self_tests()

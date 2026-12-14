@@ -1,0 +1,150 @@
+# Verified employer-direct ATS connectors (config/sources.yaml)
+# Each employer's location/remote policy and terms should be checked before enabling.
+
+x-defaults:
+  ats_base: &ats_base
+    type: json
+    enabled: false
+    poll_interval_sec: 3600
+    rate_limit_sec: 2
+    category: employer_ats
+    remote_scope: company_specific
+    attribution_required: true
+    usage_scope: employer_public_postings
+    redistribution_allowed: false
+    role_filter:
+      include_keywords:
+        - "data scientist"
+        - "ai engineer"
+        - "machine learning engineer"
+        - "ml engineer"
+        - "data engineer"
+        - "data solution"
+        - "data solutions"
+        - "ai architect"
+        - "ai solution architect"
+        - "ai solutions architect"
+        - "solutions architect"
+      exclude_keywords:
+        - "intern"
+        - "junior"
+        - "entry level"
+        - "onsite only"
+
+sources:
+  # ---------------------------------------------------------------------------
+  # GREENHOUSE BOARDS
+  # ---------------------------------------------------------------------------
+  - <<: *ats_base
+    name: anthropic-greenhouse
+    adapter: greenhouse
+    company_name: Anthropic
+    url: https://boards-api.greenhouse.io/v1/boards/anthropic/jobs
+    params:
+      content: true
+    attribution_name: Anthropic careers
+    attribution_url: https://boards.greenhouse.io/anthropic
+    policy_url: https://docs.greenhouse.io/job-board.html
+    policy_status: verified
+
+  - <<: *ats_base
+    name: cloudflare-greenhouse
+    adapter: greenhouse
+    company_name: Cloudflare
+    url: https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs
+    params:
+      content: true
+    attribution_name: Cloudflare careers
+    attribution_url: https://boards.greenhouse.io/cloudflare
+    policy_url: https://docs.greenhouse.io/job-board.html
+    policy_status: verified
+
+  - <<: *ats_base
+    name: databricks-greenhouse
+    adapter: greenhouse
+    company_name: Databricks
+    url: https://boards-api.greenhouse.io/v1/boards/databricks/jobs
+    params:
+      content: true
+    attribution_name: Databricks careers
+    attribution_url: https://boards.greenhouse.io/databricks
+    policy_url: https://docs.greenhouse.io/job-board.html
+    policy_status: verified
+
+  - <<: *ats_base
+    name: stripe-greenhouse
+    adapter: greenhouse
+    company_name: Stripe
+    url: https://boards-api.greenhouse.io/v1/boards/stripe/jobs
+    params:
+      content: true
+    attribution_name: Stripe careers
+    attribution_url: https://boards.greenhouse.io/stripe
+    policy_url: https://docs.greenhouse.io/job-board.html
+    policy_status: verified
+
+  # ---------------------------------------------------------------------------
+  # LEVER BOARDS
+  # ---------------------------------------------------------------------------
+  - <<: *ats_base
+    name: spotify-lever
+    adapter: lever
+    company_name: Spotify
+    url: https://api.lever.co/v0/postings/spotify?mode=json
+    attribution_name: Spotify careers
+    attribution_url: https://jobs.lever.co/spotify
+    policy_url: https://github.com/lever/postings-api
+    policy_status: verified
+
+  - <<: *ats_base
+    name: palantir-lever
+    adapter: lever
+    company_name: Palantir
+    url: https://api.lever.co/v0/postings/palantir?mode=json
+    attribution_name: Palantir careers
+    attribution_url: https://jobs.lever.co/palantir
+    policy_url: https://github.com/lever/postings-api
+    policy_status: verified
+
+  # ---------------------------------------------------------------------------
+  # ASHBY BOARDS
+  # ---------------------------------------------------------------------------
+  - <<: *ats_base
+    name: openai-ashby
+    adapter: ashby
+    company_name: OpenAI
+    url: https://api.ashbyhq.com/posting-api/job-board/openai?includeCompensation=true
+    attribution_name: OpenAI careers
+    attribution_url: https://jobs.ashbyhq.com/openai
+    policy_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    policy_status: verified
+
+  - <<: *ats_base
+    name: cohere-ashby
+    adapter: ashby
+    company_name: Cohere
+    url: https://api.ashbyhq.com/posting-api/job-board/cohere?includeCompensation=true
+    attribution_name: Cohere careers
+    attribution_url: https://jobs.ashbyhq.com/cohere
+    policy_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    policy_status: verified
+
+  - <<: *ats_base
+    name: supabase-ashby
+    adapter: ashby
+    company_name: Supabase
+    url: https://api.ashbyhq.com/posting-api/job-board/supabase?includeCompensation=true
+    attribution_name: Supabase careers
+    attribution_url: https://jobs.ashbyhq.com/supabase
+    policy_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    policy_status: verified
+
+  - <<: *ats_base
+    name: linear-ashby
+    adapter: ashby
+    company_name: Linear
+    url: https://api.ashbyhq.com/posting-api/job-board/linear?includeCompensation=true
+    attribution_name: Linear careers
+    attribution_url: https://jobs.ashbyhq.com/linear
+    policy_url: https://developers.ashbyhq.com/docs/public-job-posting-api
+    policy_status: verified
