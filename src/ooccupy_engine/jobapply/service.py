@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """FastAPI microservice wrapper around the jobapply toolkit.
 
 Endpoints
@@ -25,36 +40,36 @@ job. If you need sub-second latency, put this behind a task queue
 supports that with no changes.
 
 Run locally::
-
     uvicorn ooccupy_engine.jobapply.service:app --host 0.0.0.0 --port 8080
 
 Run in Docker::
-
     docker build -t ooccupy-jobapply .
     docker run -p 8080:8080 --env-file .env ooccupy-jobapply
 """
-from __future__ import annotations
 
-import hmac
 import os
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Any
-
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+import hmac
+from pathlib      import Path
+from typing       import Any
+from pydantic     import BaseModel, Field
+from contextlib   import asynccontextmanager
+from fastapi      import (Depends, 
+                          FastAPI, 
+                          Header,
+                          HTTPException, 
+                          status)
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from collections.abc   import AsyncIterator
 
-from ..configs import logger
-from .client import DigestClient, DigestClientError
-from .config import ApplicationConfig, load_config, load_tracker_path
+from ..configs    import logger
+from .database    import Database
+from .writer      import write_plan
 from .coverletter import make_generator
-from .database import Database
-from .planner import enrich_with_cover_letters, plan_applications
-from .resume import validate_resume
-from .tracking import ApplicationTracker
-from .writer import write_plan
+from .resume      import validate_resume
+from .tracking    import ApplicationTracker
+from .client      import DigestClient, DigestClientError
+from .planner     import enrich_with_cover_letters, plan_applications
+from .config      import ApplicationConfig, load_config, load_tracker_path
 
 
 __author__ = "Masterofray"
@@ -325,55 +340,52 @@ async def plan(body: PlanRequest) -> JSONResponse:
             cover_summary["database_error"] = str(exc)[:200]
 
     if config.cover_letter_enabled:
-        cv_text = config.profile_cv_text
+        cv_text     = config.profile_cv_text
         if not cv_text and database is not None:
             cv_text = await database.get_cv_text()
         if cv_text:
-            config = _replace_cv_text(config, cv_text)
+            config  = _replace_cv_text(config, cv_text)
 
-        generator = make_generator(
-            openrouter_api_key=config.openrouter_api_key,
-            gemini_api_key=config.gemini_api_key,
-            openrouter_model=config.openrouter_model,
-            gemini_model=config.gemini_model,
-            database=database,
-        )
+        generator   = make_generator(
+            openrouter_api_key = config.openrouter_api_key,
+            gemini_api_key     = config.gemini_api_key,
+            openrouter_model   = config.openrouter_model,
+            gemini_model       = config.gemini_model,
+            database           = database)
         if generator is not None:
             plan_obj = await enrich_with_cover_letters(
                 plan_obj, config,
-                generator=generator,
-                database=database,
-                digest=digest,
-            )
+                generator = generator,
+                database  = database,
+                digest    = digest)
             generated = sum(1 for p in plan_obj.packets if p.cover_letter)
             cover_summary.update({
-                "generated": generated,
-                "failed": len(plan_obj.packets) - generated,
-                "providers": list(generator.providers),
-            })
+                "generated" : generated,
+                "failed"    : len(plan_obj.packets) - generated,
+                "providers" : list(generator.providers)})
         else:
             cover_summary["reason"] = "no_api_keys"
 
     if database is not None:
         await database.close()
 
-    written = write_plan(plan_obj, config.output_dir, resume_status=resume_status)
+    written = write_plan(plan_obj, 
+                         config.output_dir, 
+                         resume_status = resume_status)
     tracker.save()
 
     return JSONResponse({
-        "digest_id": plan_obj.digest_id,
-        "prepared": len(plan_obj.packets),
-        "reviewed": plan_obj.total_reviewed,
-        "exclusions": plan_obj.exclusions,
-        "target_titles": list(config.target_titles),
-        "resume": {
-            "url": resume_status.url,
-            "valid": resume_status.valid,
-            "reason": resume_status.reason,
-        },
-        "cover_letters": cover_summary,
-        "artifacts": {k: str(v) for k, v in written.items()},
-    })
+        "digest_id"     : plan_obj.digest_id,
+        "prepared"      : len(plan_obj.packets),
+        "reviewed"      : plan_obj.total_reviewed,
+        "exclusions"    : plan_obj.exclusions,
+        "target_titles" : list(config.target_titles),
+        "resume"        : {"url"    : resume_status.url,
+                           "valid"  : resume_status.valid,
+                           "reason" : resume_status.reason},
+        "cover_letters" : cover_summary,
+        "artifacts"     : {k: str(v) for k, v in written.items()},
+        })
 
 
 def _replace_cv_text(config: ApplicationConfig, cv_text: str) -> ApplicationConfig:
