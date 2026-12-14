@@ -1,3 +1,18 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.3.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-11-24"
+__modified__   = "2026-12-14"
+
+
 """Neon PostgreSQL persistence for cover letters, AI telemetry, and applications.
 
 Uses ``asyncpg`` (declared as an optional dependency). The class is
@@ -14,7 +29,6 @@ Tables touched (from ``schema.sql``)
 * ``application_events`` — status-change audit trail.
 * ``candidate_profile`` — read-only access to the CV text.
 """
-from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
