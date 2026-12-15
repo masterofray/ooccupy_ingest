@@ -1,12 +1,7 @@
 name: Job ingestion pipeline
 
 on:
-  schedule:
-    - cron: "13 */3 * * *"
   push:
-    branches:
-      - master
-  pull_request:
     branches:
       - master
     paths:
@@ -434,7 +429,7 @@ jobs:
         shell: bash
         env:
           JOBAPPLY_CV_URL:      ${{ secrets.JOBAPPLY_CV_URL }}
-          DATABASE_URL:         ${{ secrets.DATABASE_URL }}
+          DATABASE_URL:         ${{ secrets.NEON_INGEST_URL }}
           OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
           OCCUPY_ARTIFACTS_DIR: artifacts
