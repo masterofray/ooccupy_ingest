@@ -30,27 +30,21 @@ Added 2026-12-12
   ``JOBAPPLY_CV_TEXT_PATH`` (file), or the DB's ``candidate_profile.cv_text``.
 """
 
-import json
 import os
+import yaml
+import json
+from typing      import Any
+from pathlib     import Path
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
-
-try:  # pragma: no cover — only fails when PyYAML is not installed
-    import yaml  # type: ignore[import-untyped]
-except ImportError:  # pragma: no cover
-    yaml = None  # type: ignore[assignment]
-
-from ..configs import logger
-from .matching import safe_https_url
+from ..configs   import logger
+from .matching   import safe_https_url
 
 
 DEFAULT_PROFILE_RELATIVE = Path("candidate_profile.yaml")
 
 #: Default LLM models. Used when ``JOBAPPLY_COVER_MODEL`` is not set.
-DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free"
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
-
+DEFAULT_OPENROUTER_MODEL = "anthropic/claude-3.5-sonnet"
+DEFAULT_GEMINI_MODEL     = "gemini-2.5-flash"
 
 @dataclass(frozen=True, slots=True)
 class ApplicationConfig:
