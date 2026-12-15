@@ -40,11 +40,11 @@ from ..configs   import logger
 from .matching   import safe_https_url
 
 
-DEFAULT_PROFILE_RELATIVE = Path("candidate_profile.yaml")
+DEFAULT_PROFILE_RELATIVE = Path("./config/candidate_profile.yaml")
 
 #: Default LLM models. Used when ``JOBAPPLY_COVER_MODEL`` is not set.
-DEFAULT_OPENROUTER_MODEL = "anthropic/claude-3.5-sonnet"
-DEFAULT_GEMINI_MODEL     = "gemini-2.5-flash"
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
+DEFAULT_GEMINI_MODEL     = "gemini-3.5-flash-lite"
 
 @dataclass(frozen=True, slots=True)
 class ApplicationConfig:
