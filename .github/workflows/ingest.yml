@@ -274,7 +274,8 @@ jobs:
       - name: Install Python dependencies
         run: |
           echo "=== Installing Python dependencies ==="
-          uv sync --frozen
+          #uv sync --frozen
+          uv sync --frozen --extra jobapply
           echo "OK: Dependencies synced"
 
       - name: Resolve NEON_INGEST_URL automatically from Neon CLI
@@ -435,31 +436,23 @@ jobs:
           OPENROUTER_MODEL:     ${{ vars.OPENROUTER_MODEL }}
           GEMINI_MODEL:         ${{ vars.GEMINI_MODEL }}
           OCCUPY_ARTIFACTS_DIR: artifacts
-          # min-score defaults to 0 because dry-run artifacts are unscored
-          # (all match_score=0). For scored digests, override via repo var.
           JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '30' }}
           JOBAPPLY_LIMIT:       ${{ vars.JOBAPPLY_LIMIT || '30' }}
           JOBAPPLY_PROFILE:     config/candidate_profile.yaml
-          # NEON_INGEST_URL is intentionally NOT forwarded — jobapply must
-          # read the local digest only, so we don't accidentally fall back
-          # to the API when the file lookup returns an unexpected path.
         run: |
           set -uo pipefail
           DIGEST_JSON="${{ steps.digest_json.outputs.path }}"
           echo "Using digest JSON: $DIGEST_JSON"
-          
-          # Echo the resolved model vars (non-secret) for visibility.
+
           echo "OPENROUTER_MODEL=${OPENROUTER_MODEL:-(unset → config default)}"
           echo "GEMINI_MODEL=${GEMINI_MODEL:-(unset → config default)}"
           echo "JOBAPPLY_PROFILE=${JOBAPPLY_PROFILE:-(unset → auto-discover)}"
-          # Fail-soft preflight: don't even try without a CV URL.
+
           if [[ -z "${JOBAPPLY_CV_URL:-}" ]]; then
             echo "::warning::JOBAPPLY_CV_URL is not set — skipping jobapply."
             exit 0
           fi
 
-          # Non-blocking shape sanity check (visibility only, never gates).
-          # Handles items, jobs, and nested digest.items/digest.jobs shapes.
           if command -v jq >/dev/null 2>&1; then
             COUNT="$(jq '(.items // .jobs // .digest.items // .digest.jobs // []) | length' \
                        "$DIGEST_JSON" 2>/dev/null || echo '?')"
@@ -471,10 +464,12 @@ jobs:
             --digest-file "$DIGEST_JSON" \
             --min-score "${JOBAPPLY_MIN_SCORE}" \
             --limit "${JOBAPPLY_LIMIT}" || RC=$?
+
           echo "jobapply exit code: $RC"
           if [[ $RC -ne 0 ]]; then
             echo "::warning::jobapply exited with code $RC; continuing (fail-soft)."
           fi
+
           echo "=== jobapply artifacts ==="
           ls -laR artifacts/jobapply/ 2>/dev/null || echo "(none)"
           exit $RC
