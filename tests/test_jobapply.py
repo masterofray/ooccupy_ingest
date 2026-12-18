@@ -26,13 +26,14 @@ duck-typed fake asyncpg pool. Safe to run in CI or locally.
 
 import httpx
 import pytest
+from   pathlib       import Path
 from   unittest.mock import patch
 from   typing        import Any, Callable
 from   datetime      import UTC, datetime, timedelta
 
 from ooccupy_engine.jobapply.models   import ApplicationPacket, ApplicationPlan
 from ooccupy_engine.jobapply.client   import DigestClient, DigestClientError
-from ooccupy_engine.jobapply.config   import ApplicationConfig, load_config
+from ooccupy_engine.configs.jobapplyconf import ApplicationConfig, load_config
 from ooccupy_engine.jobapply.database import Database, ProviderHealth
 from ooccupy_engine.jobapply.tracking import ApplicationTracker
 from ooccupy_engine.jobapply.resume   import validate_resume
