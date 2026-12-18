@@ -15,6 +15,7 @@ __modified__   = "2026-12-18"
 """Neon PostgreSQL persistence for cover letters, AI telemetry, and applications."""
 
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -233,7 +234,7 @@ class Database:
                   last_error_code      = EXCLUDED.last_error_code,
                   circuit_open_until   = CASE
                     WHEN ai_provider_health.consecutive_failures + 1 >= $3
-                    THEN NOW() + ($4::INTEGER || ' seconds')::INTERVAL
+                    THEN NOW() + make_interval(secs => $4::INTEGER)
                     ELSE ai_provider_health.circuit_open_until
                   END,
                   updated_at           = NOW()
@@ -264,7 +265,7 @@ class Database:
                         INSERT INTO applied_jobs
                           (job_id, title, company, job_url, apply_url,
                            status, source, job_snapshot, applied_at, updated_at)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::JSONB, NOW(), NOW())
                         ON CONFLICT (job_url) DO UPDATE SET
                           status       = EXCLUDED.status,
                           apply_url    = COALESCE(EXCLUDED.apply_url, applied_jobs.apply_url),
@@ -277,17 +278,17 @@ class Database:
                         """,
                         job_id or None, title, company, job_url, apply_url,
                         status, source or None,
-                        job_snapshot or {},
+                        json.dumps(job_snapshot or {}),
                     )
                     applied_id = row["id"] if row else None
                     await conn.execute(
                         """
                         INSERT INTO application_events
                           (job_id, applied_job_id, to_status, metadata)
-                        VALUES ($1, $2, $3, $4)
+                        VALUES ($1, $2, $3, $4::JSONB)
                         """,
                         job_id or None, applied_id, status,
-                        {"source": "jobapply", "written_at": datetime.now(UTC).isoformat()},
+                        json.dumps({"source": "jobapply", "written_at": datetime.now(UTC).isoformat()}),
                     )
             return True
         except Exception as exc:
