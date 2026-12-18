@@ -5,30 +5,14 @@ __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
 __credits__    = ["aryanto"]
 __license__    = "GNU_Public"
-__version__    = "1.3.0"
+__version__    = "1.4.0"
 __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-11-24"
-__modified__   = "2026-12-14"
+__modified__   = "2026-12-18"
 
-
-"""Neon PostgreSQL persistence for cover letters, AI telemetry, and applications.
-
-Uses ``asyncpg`` (declared as an optional dependency). The class is
-deliberately thin — one async method per schema operation, no ORMs, no
-migrations. Any failure is logged and swallowed so a database outage can
-never block the planning run.
-
-Tables touched (from ``schema.sql``)
-------------------------------------
-* ``tailored_documents`` — the generated cover letter, keyed by job URL.
-* ``ai_provider_events`` — append-only log of every LLM call.
-* ``ai_provider_health`` — circuit-breaker state per provider.
-* ``applied_jobs`` — durable archive written by ``mark --status applied``.
-* ``application_events`` — status-change audit trail.
-* ``candidate_profile`` — read-only access to the CV text.
-"""
+"""Neon PostgreSQL persistence for cover letters, AI telemetry, and applications."""
 
 import hashlib
 from dataclasses import dataclass
@@ -36,74 +20,44 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..configs import logger
+from ..configs.jobapplyconf import (
+    CIRCUIT_FAILURE_THRESHOLD,
+    CIRCUIT_OPEN_SECONDS,
+    DB_COMMAND_TIMEOUT_SEC,
+    DB_MAX_SIZE,
+    DB_MIN_SIZE,
+)
 
-try:  # pragma: no cover — asyncpg is optional
+try:  # pragma: no cover
     import asyncpg  # type: ignore[import-untyped]
 except ImportError:  # pragma: no cover
     asyncpg = None  # type: ignore[assignment]
 
 
-#: Circuit-breaker thresholds, mirrored from the schema's column names.
-_CIRCUIT_FAILURE_THRESHOLD = 3
-_CIRCUIT_OPEN_SECONDS = 300  # 5 minutes
-
-
 def _content_hash(text: str) -> str:
-    """SHA-256 hex digest of ``text``. Matches the schema's ``CHAR(64)`` columns."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
 class ProviderHealth:
-    """Current circuit-breaker state for one provider."""
-
     provider: str
     consecutive_failures: int
     circuit_open_until: datetime | None
     average_latency_ms: int | None
 
     def is_open(self, now: datetime | None = None) -> bool:
-        """Return ``True`` when the circuit is currently open (block calls)."""
         reference = now or datetime.now(UTC)
         if self.circuit_open_until is None:
             return False
-        # Compare in UTC; asyncpg returns tz-aware datetimes for TIMESTAMPTZ.
         return self.circuit_open_until > reference
 
 
 class Database:
-    """Asyncpg connection pool wrapper with high-level helpers.
-
-    Usage::
-
-        db = await Database.connect(url)
-        try:
-            existing = await db.get_cover_letter(job_url)
-            await db.save_cover_letter(...)
-        finally:
-            await db.close()
-
-    Every public method catches its own exceptions. A ``RuntimeError`` is
-    raised only from :meth:`connect` when asyncpg is not installed or the
-    URL is unreachable — callers may choose to treat that as fatal.
-    """
-
     def __init__(self, pool: "asyncpg.Pool") -> None:  # type: ignore[name-defined]
         self._pool = pool
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
     @classmethod
     async def connect(cls, url: str) -> Database:
-        """Open a connection pool. Raises on unreachable DB.
-
-        Auto-detects Neon's PgBouncer pooler (hostname containing
-        ``"-pooler"``) and disables asyncpg's prepared-statement cache,
-        which the pooler cannot honor in transaction mode. Using the
-        direct (non-pooler) URL also works and is slightly faster for a
-        single daily CI run.
-        """
         if asyncpg is None:
             raise RuntimeError("asyncpg is not installed; cannot connect to the database.")
         if not url or not url.strip():
@@ -111,12 +65,11 @@ class Database:
 
         pool_kwargs: dict[str, Any] = {
             "dsn": url,
-            "min_size": 1,
-            "max_size": 4,
-            "command_timeout": 30,
+            "min_size": DB_MIN_SIZE,
+            "max_size": DB_MAX_SIZE,
+            "command_timeout": DB_COMMAND_TIMEOUT_SEC,
         }
         if "-pooler" in url:
-            # PgBouncer transaction-mode pooler: statement caching is unsafe.
             pool_kwargs["statement_cache_size"] = 0
             logger.info("Detected Neon pooler; statement cache disabled.")
 
@@ -125,25 +78,14 @@ class Database:
         return cls(pool)
 
     async def close(self) -> None:
-        """Close the connection pool."""
         try:
             await self._pool.close()
         except Exception as exc:  # pragma: no cover
             logger.warning("Error closing database pool: %s", exc)
 
-    # ------------------------------------------------------------------
-    # Candidate profile
-    # ------------------------------------------------------------------
     async def get_cv_text(self) -> str:
-        """Return ``candidate_profile.cv_text`` for the singleton profile row.
-
-        Returns an empty string when the row or column is missing. Never
-        raises.
-        """
         try:
-            row = await self._pool.fetchrow(
-                "SELECT cv_text FROM candidate_profile WHERE id = 1"
-            )
+            row = await self._pool.fetchrow("SELECT cv_text FROM candidate_profile WHERE id = 1")
         except Exception as exc:
             logger.warning("Could not read candidate_profile.cv_text: %s", exc)
             return ""
@@ -152,16 +94,7 @@ class Database:
         value = row["cv_text"]
         return value if isinstance(value, str) else ""
 
-    # ------------------------------------------------------------------
-    # Cover letters
-    # ------------------------------------------------------------------
     async def get_cover_letter(self, job_url: str) -> str | None:
-        """Return the latest stored cover letter for ``job_url``, or ``None``.
-
-        Uses ``ORDER BY version DESC`` because re-generated letters increment
-        the version rather than replacing the previous one (idempotency +
-        history). The planner uses this to *skip* LLM calls on re-runs.
-        """
         try:
             row = await self._pool.fetchrow(
                 """
@@ -189,12 +122,6 @@ class Database:
         provider: str,
         model: str,
     ) -> bool:
-        """Insert a new cover-letter row into ``tailored_documents``.
-
-        Returns ``True`` on success, ``False`` on any failure. The unique
-        constraint ``(job_url, kind, version)`` is honored by incrementing
-        ``version`` inside the query.
-        """
         try:
             await self._pool.execute(
                 """
@@ -223,9 +150,6 @@ class Database:
             logger.warning("Could not persist cover letter for %r: %s", job_url, exc)
             return False
 
-    # ------------------------------------------------------------------
-    # AI provider telemetry
-    # ------------------------------------------------------------------
     async def log_ai_event(
         self,
         *,
@@ -238,7 +162,6 @@ class Database:
         output_chars: int,
         error_code: str = "",
     ) -> None:
-        """Append a row to ``ai_provider_events``. Fail-soft."""
         try:
             await self._pool.execute(
                 """
@@ -254,7 +177,6 @@ class Database:
             logger.warning("Could not log ai_provider_event (%s/%s): %s", provider, outcome, exc)
 
     async def get_provider_health(self, provider: str) -> ProviderHealth | None:
-        """Return the current circuit-breaker row for ``provider``, or ``None``."""
         try:
             row = await self._pool.fetchrow(
                 """
@@ -277,7 +199,6 @@ class Database:
         )
 
     async def record_provider_success(self, provider: str, latency_ms: int) -> None:
-        """Reset the failure counter and update the latency EMA. Fail-soft."""
         try:
             await self._pool.execute(
                 """
@@ -300,11 +221,6 @@ class Database:
             logger.warning("Could not record provider success for %r: %s", provider, exc)
 
     async def record_provider_failure(self, provider: str, error_code: str) -> None:
-        """Increment the failure counter; open the circuit at the threshold.
-
-        Fail-soft. The exact circuit-open duration is defined by
-        :data:`_CIRCUIT_OPEN_SECONDS`.
-        """
         try:
             await self._pool.execute(
                 """
@@ -323,14 +239,11 @@ class Database:
                   updated_at           = NOW()
                 """,
                 provider, error_code,
-                _CIRCUIT_FAILURE_THRESHOLD, _CIRCUIT_OPEN_SECONDS,
+                CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_SECONDS,
             )
         except Exception as exc:
             logger.warning("Could not record provider failure for %r: %s", provider, exc)
 
-    # ------------------------------------------------------------------
-    # Applied jobs
-    # ------------------------------------------------------------------
     async def save_applied_job(
         self,
         *,
@@ -343,12 +256,6 @@ class Database:
         status: str,
         job_snapshot: dict[str, Any] | None = None,
     ) -> bool:
-        """Upsert into ``applied_jobs`` and append an ``application_events`` row.
-
-        ``status`` must be one of the schema's allowed values
-        (``applied``, ``interview``, ``offer``, ``rejected``, ``withdrawn``).
-        Returns ``True`` on success, ``False`` on any failure.
-        """
         try:
             async with self._pool.acquire() as conn:
                 async with conn.transaction():
