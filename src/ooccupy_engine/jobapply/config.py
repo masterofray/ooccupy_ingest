@@ -13,7 +13,17 @@ __created__    = "2026-11-24"
 __modified__   = "2026-12-14"
 
 
-"""Build an :class:`ApplicationConfig` from env vars + the candidate profile.
+"""Build an :class:`ApplicationConfig` from the CENTRAL config + profile.
+
+SINCE 2026-12-18 (Task 1 refactor)
+----------------------------------
+Semua default konfigurasi jobapply TIDAK lagi di-hard-code di folder ini.
+Sumber kebenaran tunggal adalah section ``[jobapply]`` pada
+``configs/configuration.ini``, dimuat lewat
+:mod:`ooccupy_engine.configs.jobapplyconf.JobApplySettings`
+(precedence: argumen pemanggil > environment variable > INI > fallback).
+Modul ini hanya merangkai settings itu dengan profil kandidat menjadi
+:class:`ApplicationConfig`.
 
 The profile supplies target titles and per-run defaults; environment variables
 supply credentials and URLs. This module merges both and validates eagerly so
@@ -37,14 +47,14 @@ from typing      import Any
 from pathlib     import Path
 from dataclasses import dataclass
 from ..configs   import logger
+from ..configs.jobapplyconf import (JobApplySettings,
+                                    DEFAULT_OPENROUTER_MODEL,
+                                    DEFAULT_GEMINI_MODEL)
 from .matching   import safe_https_url
 
 
-DEFAULT_PROFILE_RELATIVE = Path("./config/candidate_profile.yaml")
-
-#: Default LLM models. Used when ``JOBAPPLY_COVER_MODEL`` is not set.
-DEFAULT_OPENROUTER_MODEL = "openrouter/free"
-DEFAULT_GEMINI_MODEL     = "gemini-3.5-flash-lite"
+#: Fallback keras; path sebenarnya diambil dari [jobapply] configuration.ini.
+DEFAULT_PROFILE_RELATIVE = Path("config/candidate_profile.yaml")
 
 @dataclass(frozen=True, slots=True)
 class ApplicationConfig:
@@ -193,13 +203,14 @@ def load_tracker_path(
 ) -> Path:
     """Return the tracker path without requiring a resume URL.
 
-    Used by the ``stats`` and ``mark`` subcommands, which never need a CV
-    but still need to know where state lives.
+    Sumber default: ``[jobapply]`` pada configuration.ini (via
+    :class:`JobApplySettings`); env ``OCCUPY_TRACKER_PATH`` /
+    ``OCCUPY_ARTIFACTS_DIR`` tetap menimpa. Dipakai subcommand ``stats``,
+    ``mark`` dan ``agent`` yang tidak butuh CV URL.
     """
     if tracking_file is not None:
         return Path(tracking_file)
-    base = Path(os.getenv("OCCUPY_ARTIFACTS_DIR", "artifacts")) / "jobapply"
-    return Path(os.getenv("OCCUPY_TRACKER_PATH", str(base / "application_tracker.json")))
+    return JobApplySettings.load().tracker_file
 
 
 def load_config(
@@ -221,9 +232,11 @@ def load_config(
 ) -> ApplicationConfig:
     """Assemble a validated :class:`ApplicationConfig`.
 
-    Every parameter is optional; omitted values fall back to the profile,
-    then environment variables, then a module default. This keeps the CLI
-    thin while still supporting full programmatic construction from tests.
+    Every parameter is optional; omitted values fall back to the central
+    configuration (:class:`JobApplySettings`, which already merges env >
+    ``configuration.ini [jobapply]``), then the profile, then a module
+    default. This keeps the CLI thin while still supporting full
+    programmatic construction from tests.
 
     Raises
     ------
@@ -231,64 +244,68 @@ def load_config(
         If the resume URL is not a clean HTTPS URL. (Target titles may be
         empty — that disables title filtering.)
     """
-    profile_path = profile if profile is not None else DEFAULT_PROFILE_RELATIVE
+    js = JobApplySettings.load()
+
+    # Profil kandidat: argumen eksplisit > [jobapply] candidate_profile_file.
+    if profile is not None:
+        profile_path: Path | dict[str, Any] = profile
+    else:
+        profile_path = js.profile_file
     profile_data = _read_profile(profile_path)
 
     target_titles = _extract_target_titles(profile_data)
 
-    resolved_output = (
-        Path(output_dir) if output_dir is not None
-        else Path(os.getenv("OCCUPY_ARTIFACTS_DIR", "artifacts")) / "jobapply"
-    )
-    resolved_tracker = (
-        Path(tracking_file) if tracking_file is not None
-        else load_tracker_path(profile_path)
-    )
+    resolved_output = Path(output_dir) if output_dir is not None else js.output_dir
+    resolved_tracker = Path(tracking_file) if tracking_file is not None else js.tracker_file
 
     raw_resume = (
         resume_url if resume_url is not None
-        else os.getenv("JOBAPPLY_CV_URL", "").strip()
+        else (js.cv_url or os.getenv("JOBAPPLY_CV_URL", "").strip())
     )
     safe_resume = safe_https_url(raw_resume)
     if safe_resume is None:
         raise ValueError(
-            "A valid HTTPS resume URL is required (set JOBAPPLY_CV_URL or pass resume_url=...)."
+            "A valid HTTPS resume URL is required (set JOBAPPLY_CV_URL / "
+            "[jobapply] cv_url in configuration.ini, or pass resume_url=...)."
         )
 
-    resolved_min = minimum_score if minimum_score is not None else int(profile_data.get("minimum_score", 0))
-    resolved_limit = limit if limit is not None else int(profile_data.get("limit", 50))
+    # Batas perencanaan: argumen > env/INI (sudah digabung di js) > profil.
+    resolved_min = (minimum_score if minimum_score is not None
+                    else int(profile_data.get("minimum_score", js.minimum_score)))
+    resolved_limit = (limit if limit is not None
+                      else int(profile_data.get("limit", js.limit)))
 
-    resolved_db = database_url if database_url is not None else _resolve_db_url()
+    resolved_db = database_url if database_url is not None else (js.database_url or None)
     resolved_or = openrouter_api_key if openrouter_api_key is not None else os.getenv("OPENROUTER_API_KEY", "").strip() or None
     resolved_gem = gemini_api_key if gemini_api_key is not None else os.getenv("GEMINI_API_KEY", "").strip() or None
 
     # Cover letters are enabled only when at least one key exists AND the
-    # operator has not turned them off. Explicit True/False from the caller
-    # always wins, which is useful for tests.
+    # operator has not turned them off (INI/env switch sudah digabung js).
     env_toggle = os.getenv("JOBAPPLY_COVER_ENABLED", "").strip().casefold()
     env_disabled = env_toggle in {"0", "false", "no", "off"}
     if cover_letter_enabled is None:
-        cover_letter_enabled = (resolved_or is not None or resolved_gem is not None) and not env_disabled
+        cover_letter_enabled = ((resolved_or is not None or resolved_gem is not None)
+                                and js.cover_enabled and not env_disabled)
 
     resolved_model = (
         cover_letter_model
-        or os.getenv("JOBAPPLY_COVER_MODEL", "").strip()
+        or js.cover_model
         or DEFAULT_OPENROUTER_MODEL
     )
 
     resolved_cv_text = (
         profile_cv_text if profile_cv_text is not None
-        else _resolve_cv_text_from_env()
+        else (js.cv_text or _resolve_cv_text_from_env())
     )
 
     resolved_openrouter_model = (
         openrouter_model
-        or os.getenv("OPENROUTER_MODEL", "").strip()
+        or js.openrouter_model
         or DEFAULT_OPENROUTER_MODEL
     )
     resolved_gemini_model = (
         gemini_model
-        or os.getenv("GEMINI_MODEL", "").strip()
+        or js.gemini_model
         or DEFAULT_GEMINI_MODEL
     )
 
