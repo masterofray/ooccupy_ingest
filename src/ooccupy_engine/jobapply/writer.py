@@ -5,63 +5,27 @@ __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
 __credits__    = ["aryanto"]
 __license__    = "GNU_Public"
-__version__    = "1.3.0"
+__version__    = "1.4.0"
 __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-11-24"
-__modified__   = "2026-12-14"
+__modified__   = "2026-12-18"
 
+"""Render an :class:`ApplicationPlan` into on-disk artifacts."""
 
-"""Render an :class:`ApplicationPlan` into on-disk artifacts.
-Per-packet output is now::
-    briefs/001-senior-data-scientist-acme.md      ← checklist + metadata
-    briefs/001-senior-data-scientist-acme.txt     ← cover letter (if generated)
-
-The summary files (``application_review_queue.csv`` / ``.md``) gain a
-``cover_letter_status`` column and section so the operator can see at a
-glance which letters are ready, which used Gemini fallback, and which
-failed.
-"""
-
+import csv
 import io
 import re
-import csv
 from pathlib import Path
+
+from ..configs import logger
+from ..configs.jobapplyconf import SLUG_MAX_LENGTH, STANDARD_CHECKLIST
 from .models import ApplicationPacket, ApplicationPlan
 from .resume import ResumeStatus
 
-STANDARD_CHECKLIST: tuple[str, ...] = (
-    "Read the full job description end-to-end (open the 'Job posting' link below).",
-    "Open the employer application page and create an account if required.",
-    "Confirm work-authorization and location requirements are met.",
-    "Download the resume/CV from the link below before starting the form.",
-    "Review the generated cover letter (if present) and edit for accuracy.",
-    "Tailor the resume headline and top 3 bullets to the posting's keywords.",
-    "Prepare 2-3 concrete work samples / portfolio links.",
-    "Proofread everything, then submit manually through the employer portal.",
-    "Mark this posting as applied: "
-    "`python -m ooccupy_engine.jobapply mark --job-id <ID> --status applied`.",
-)
 
-
-def _slugify(value: str, *, max_length: int = 60) -> str:
-    """Convert an arbitrary string into a filesystem-safe slug.
-
-    Args
-    ----
-    value:
-        Arbitrary text (job title, company, etc.).
-    max_length:
-        Upper bound on the slug length after the trailing dashes are
-        stripped. The resulting slug is guaranteed ``<= max_length``.
-
-    Returns
-    -------
-    str
-        Lowercase, dash-separated slug. Returns ``"untitled"`` when the
-        input contains no alphanumeric characters.
-    """
+def _slugify(value: str, *, max_length: int = SLUG_MAX_LENGTH) -> str:
     cleaned = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
     if not cleaned:
         return "untitled"
@@ -69,26 +33,9 @@ def _slugify(value: str, *, max_length: int = 60) -> str:
 
 
 def _cover_status_line(packet: ApplicationPacket) -> str:
-    """One-line status summary for the brief's metadata block.
-
-    Args
-    ----
-    packet:
-        The packet whose cover-letter fields are inspected.
-
-    Returns
-    -------
-    str
-        Human-readable status: ``"Generated (...)"`` when a letter exists
-        (with the provider/model or ``"from cache"``), ``"Not generated
-        (reason)"`` when an error was recorded, or ``"Not generated"``
-        when covers were simply skipped.
-    """
     if packet.cover_letter:
         provider = packet.cover_letter_provider or "unknown"
         model = packet.cover_letter_model or "unknown"
-        # Cover letters reused from the DB are labelled "(cached)" by
-        # the planner — reads oddly next to a real provider/model pair.
         if provider == "(cached)":
             return f"Generated (from cache, {len(packet.cover_letter)} chars)"
         return f"Generated ({provider}/{model}, {len(packet.cover_letter)} chars)"
@@ -102,24 +49,6 @@ def _brief_markdown(
     packet: ApplicationPacket,
     resume_status: ResumeStatus | None = None,
 ) -> str:
-    """Render a single packet as a standalone Markdown brief.
-
-    Args
-    ----
-    index:
-        1-based rank within the plan. Used in the heading and the
-        referenced cover-letter filename.
-    packet:
-        The packet to render.
-    resume_status:
-        Optional resume-validation result. When supplied, a validation
-        section is added; when ``None``, that section is omitted.
-
-    Returns
-    -------
-    str
-        Full Markdown document, newline-terminated. Never raises.
-    """
     lines: list[str] = [
         f"# {index}. {packet.title} — {packet.company}",
         "",
@@ -176,20 +105,6 @@ def _brief_markdown(
 
 
 def _summary_markdown(plan: ApplicationPlan, resume_status: ResumeStatus | None = None) -> str:
-    """Render the plan-level overview Markdown file.
-
-    Args
-    ----
-    plan:
-        The full plan to summarise.
-    resume_status:
-        Optional resume-validation result; see :func:`_brief_markdown`.
-
-    Returns
-    -------
-    str
-        Full Markdown document, newline-terminated.
-    """
     lines: list[str] = [
         "# Application review queue",
         "",
@@ -251,20 +166,6 @@ def _summary_markdown(plan: ApplicationPlan, resume_status: ResumeStatus | None 
 
 
 def _summary_csv(plan: ApplicationPlan) -> str:
-    """Render the summary CSV text (one row per packet).
-
-    Args
-    ----
-    plan:
-        The plan to render. May have zero packets — an empty CSV with
-        just the header row is returned in that case.
-
-    Returns
-    -------
-    str
-        CSV text. Caller must write with ``encoding="utf-8-sig"`` so
-        Excel detects UTF-8 without a manual import step.
-    """
     output = io.StringIO()
     fields = [
         "rank", "score", "title", "company", "source",
@@ -288,39 +189,6 @@ def write_plan(
     *,
     resume_status: ResumeStatus | None = None,
 ) -> dict[str, Path]:
-    """Persist a plan to disk and return the paths that were written.
-
-    Args
-    ----
-    plan:
-        The (possibly cover-letter-enriched) plan to render. May have
-        zero packets — the empty CSV and Markdown summary are still
-        written, which downstream tooling relies on.
-    output_dir:
-        Directory to write into. Created (with parents) if missing.
-        Existing files with the same names are overwritten.
-    resume_status:
-        Optional :class:`ResumeStatus` from ``resume.validate_resume``.
-        When supplied, the briefs and summary annotate the validation
-        result. When ``None``, no resume section is rendered.
-
-    Returns
-    -------
-    dict[str, Path]
-        Keys: ``"csv"``, ``"markdown"``, ``"briefs_dir"``. The first two
-        are only present when the corresponding file was written
-        successfully — per-artifact failures are logged and swallowed
-        (fail-open), so the caller can still advertise what exists.
-        ``"briefs_dir"`` is always present even when zero briefs were
-        written.
-
-    Raises
-    ------
-    Nothing. All per-file write errors are logged and swallowed so a
-    single bad path or permission problem cannot abort the run.
-    """
-    from ..configs import logger
-
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     briefs_dir = output_dir / "briefs"
@@ -360,4 +228,5 @@ def write_plan(
             except Exception as exc:  # pragma: no cover
                 logger.warning("Could not write cover letter for job %r: %s", packet.job_id, exc)
 
+    logger.info("Wrote %d brief(s) into %s.", len(plan.packets), briefs_dir)
     return written
