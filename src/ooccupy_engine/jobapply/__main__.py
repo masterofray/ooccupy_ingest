@@ -51,7 +51,7 @@ from .tracking    import ApplicationTracker
 from .writer      import write_plan
 
 
-_KNOWN_SUBCOMMANDS: tuple[str, ...] = ("plan", "stats", "mark")
+_KNOWN_SUBCOMMANDS: tuple[str, ...] = ("plan", "stats", "mark", "agent")
 _SENSITIVE_URI_RE                   = re.compile(r"(?:https?|postgres(?:ql)?|redis|mysql)://\S+", re.IGNORECASE)
 
 

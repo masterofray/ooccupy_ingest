@@ -131,8 +131,9 @@ class JobApplySettings:
         root   = (root_dir or Path.cwd()).resolve()
 
         # Paths — reuse [paths] milik engine bila ada, override [jobapply].
-        artifacts_raw = _env("OCCUPY_ARTIFACTS_DIR") or _ini_str(
-            parser, "_ignored", parser.get("paths", "artifacts_dir", fallback="artifacts"))
+        artifacts_raw = (_env("OCCUPY_ARTIFACTS_DIR")
+                         or _ini_str(parser, "artifacts_dir", "")
+                         or parser.get("paths", "artifacts_dir", fallback="artifacts"))
         artifacts_dir = _resolve(root, artifacts_raw)
         output_subdir = _ini_str(parser, "output_subdir", "jobapply") or "jobapply"
         tracker_name  = _ini_str(parser, "tracker_filename", "application_tracker.json")
