@@ -12,6 +12,7 @@ __created__    = "2026-11-24"
 __modified__   = "2026-12-01"
 
 import ast
+import os
 from pathlib      import Path
 from configparser import ConfigParser
 from .logger      import configure_logging
@@ -19,10 +20,13 @@ from .config      import (SourceConfig,
                           SourceDefaults,
                           Settings,
                           load_registry)
+from .jobapplyconf import JobApplySettings
 
 LocDir = Path(__file__).resolve().parents[0]
-_cfg   = ConfigParser()
+_cfg   = ConfigParser(interpolation=None)
 _cfg.read(LocDir / "configuration.ini")
 
-level  = (_cfg.get('logging', 'level')).upper()
+level  = (_cfg.get('logging', 'level', fallback='INFO')).upper()
+# Env override supaya GitHub Actions (LOG_LEVEL=DEBUG) benar-benar berpengaruh.
+level  = (os.getenv("LOG_LEVEL") or level).strip().upper()
 logger = configure_logging(level)
