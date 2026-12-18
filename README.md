@@ -1,18 +1,17 @@
 # OOCCUPY Data Engine
 
-**Release: 2.3.0**
+**Release: 1.2.2**
 
-**Job discovery, normalization, matching, digest orchestration, and application-assistant backend.** This repository is the standalone data and application workflow service intended to sit behind a job-search UI or private assistant.
+**Job discovery, normalization, matching, digest orchestration, job-application preparation (`jobapply`), Ollama-powered Agentic AI evaluation (`agentic`), and application-assistant backend.** This repository is the standalone data and application workflow service intended to sit behind a job-search UI or private assistant.
 
-It is deliberately more than a scraper. The Python worker discovers, quality-scores, identity-checks, and digests roles; Neon PostgreSQL retains the job and candidate state; the Neon Function provides authenticated ingestion, explainable matching, digest history, tailored materials, application Q&A, and conservative form-assistance suggestions.
+It is deliberately more than a scraper. The Python worker discovers, quality-scores, identity-checks, and digests roles; Neon PostgreSQL retains the job and candidate state; the Neon Function provides authenticated ingestion, explainable matching, digest history, tailored materials, application Q&A, and conservative form-assistance suggestions; and the local/CI `jobapply` + `agentic` modules prepare review-ready application kits and tailored cover letters using cloud or self-hosted Ollama (Google Colab / Kaggle) models.
 
 > **Deployment scope:** the current candidate domain is a single private profile (`candidate_profile.id = 1`) protected by one `APPLIER_API_KEY`. It is suitable as a single-candidate personal system. It is **not** a multi-tenant SaaS implementation. Add tenant IDs, ownership constraints/RLS, per-user credentials, and per-tenant rate limiting before serving multiple candidates.
 
 ## 1. System architecture
 ![system architecture](./assets/neonflow.webp)
 
-
-The Python worker never connects directly to PostgreSQL. It only communicates with the Neon Function over HTTPS. The Neon Function is the authority for final deduplication and database writes. The Python worker's pre-flight lookup is an optimization, not a correctness boundary.
+The Python worker never connects directly to PostgreSQL for ingestion. It communicates with the Neon Function over HTTPS, and the Neon Function is the authority for final deduplication and database writes. The optional `jobapply` module can additionally connect to PostgreSQL (`DATABASE_URL`) solely for caching cover letters, tracking AI errors, and logging application-review state.
 
 ## 2. What the platform does
 
@@ -43,7 +42,7 @@ The Python worker never connects directly to PostgreSQL. It only communicates wi
 - Digest summary with priority notes and optional Telegram delivery of the top roles. Notification delivery attempts are recorded separately from digest persistence.
 - Existing assessments for the current profile version are reused by default. Set `refresh_existing: true` to recompute them.
 
-### Applier assistant
+### Applier assistant (Neon Function)
 
 - Candidate-grounded application screening Q&A. Missing facts are surfaced as `needs_user_input`; the assistant is instructed not to invent work history, qualifications, metrics, eligibility, salary history, or personal facts.
 - Tailored cover letters, resume bullets, and interview briefs stored as versioned documents with content hashes and provider/model provenance.
@@ -52,6 +51,60 @@ The Python worker never connects directly to PostgreSQL. It only communicates wi
 - Application status transitions (`applied`, `interview`, `offer`, `rejected`, `withdrawn`) and append-only application events.
 - Form-field suggestion endpoint. It preserves prefilled values, blocks sensitive and consent/attestation fields and unsafe control types, requires exact select-option matches, records an expiring review session, and **never submits an application**. A human must verify every suggested field and submit it themselves.
 - Persistent rate limiting for private assistant routes using a SHA-256 hash of the API key, not the raw secret.
+
+### Centralized configuration (`configs/`)
+
+All settings and defaults for `jobapply` and `agentic` are consolidated outside feature folders:
+
+- `src/ooccupy_engine/configs/configuration.ini` — plain-text defaults under `[jobapply]` and `[ollama_agent]`.
+- `src/ooccupy_engine/configs/jobapplyconf.py` — typed loader merging `configuration.ini`, `config/candidate_profile.yaml`, and environment variables (honoring `JOBAPPLY_PROFILE`).
+- `src/ooccupy_engine/configs/logger.py` — structured logging honoring `LOG_LEVEL`.
+- `src/ooccupy_engine/configs/config.py` — source registry loader and policy gates.
+
+### JobApply review-queue engine (`jobapply/`)
+
+A local/CI package that takes `digest.json` (or remote Neon Assistant API results), validates your CV URL, filters jobs against `config/candidate_profile.yaml`, drafts tailored cover letters with automatic provider failover (**OpenRouter → Gemini → Ollama**), and writes a review-ready queue (`application_review_queue.csv`, `application_review_queue.md`, and per-job briefs in `briefs/`).
+
+> **Important:** JobApply **never clicks "Submit" automatically** on third-party job boards. Review each brief and submit manually, then mark it done with `python -m ooccupy_engine.jobapply mark`.
+
+See `src/ooccupy_engine/jobapply/README.md` for full command usage, architecture, and troubleshooting.
+
+### Agentic AI evaluator (`agentic/`)
+
+A standalone multi-step AI evaluator designed for free self-hosted **Ollama** models on Google Colab or Kaggle (with automatic failover and optional **LangGraph** orchestration):
+
+1. **Blocker Check (`check_blockers`)** — fast Python rules (invalid URL, blocked domains such as `linkedin.com`, already-applied tracker check, `excluded_titles`, strict location mismatch).
+2. **Fit Evaluation (`evaluate_fit`)** — structured JSON scoring (`fit_score`, `confidence`, `should_apply`, `location_ok`, `visa_ok`, `strengths`, `gaps`, `short_pitch`, `reasoning`) labeled as `APPLY_READY`, `NEEDS_REVIEW`, or `SKIP`.
+3. **Cover Letter Drafting (`draft_cover_letter`)** — drafts tailored cover letters using Ollama with automatic fallback to smaller models or backup tunnels (`Colab → Kaggle`).
+4. **Application Kit Builder (`build_application_kit`)** — writes `agent_decisions.{json,md}` and per-job kits under `agent_kits/`.
+
+Key modules:
+- `ollama_client.py` — async `asyncio` + `httpx` client with tunnel waiting/polling, retries, URL failover, and backup model fallback.
+- `langgraph_workflow.py` — optional **LangGraph** state graph adding a self-critique cover-letter loop (`draft_cover` → `quality_check` → revise up to 2 times). Falls back cleanly if `langgraph` is not installed.
+- `notifier.py` — fail-soft Gmail SMTP error/timeout alerts (defaults to `AGENTIC_ALERT_EMAIL`).
+
+See `src/ooccupy_engine/agentic/README.md` for the full end-user guide and FAQ.
+
+### Colab / Kaggle Ollama Notebook (`notebooks/`)
+
+`notebooks/ooccupy_ollama_agent_colab_kaggle.ipynb` turns a free **Google Colab** or **Kaggle** session into a private Ollama server for `agentic/`:
+
+- Top **`#@param` Control Panel** to choose `RUN_MODE` (`auto`, `gpu`, or `cpu`), `MODEL_CHOICE`, and `CUSTOM_MODEL`.
+- **Memory & anti-OOM guardrails** (`OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_NUM_GPU=0` in CPU mode, and watchdog auto-unload via `keep_alive=0`) to prevent sudden kernel restarts.
+- **Model pull failover** and **tunnel failover** (Cloudflare `trycloudflare.com` → `ngrok` when `NGROK_AUTHTOKEN` is set).
+- **Rotating file logs** (`logs/colab_agent.log`, rotated at 5 MB) plus optional **email alerts** on error or session duration warning (`MAX_SESSION_WARN_HOURS`, default `10.0`).
+
+See `notebooks/README.md` for step-by-step setup, secret toggles, and troubleshooting.
+
+### Optional local Playwright automation (Windows 10 + WSL Ubuntu 24.04)
+
+To automatically trigger **Runtime → Run all** on Google Colab every 2 hours using a persistent logged-in Chrome/Chromium profile (`~/colab-profile`), the companion automation bundle includes:
+
+- `run_colab.py` — Playwright script using `launch_persistent_context`, stable DOM readiness checks, pop-up handling, `Control+F9` + menu fallback, rotating logs (`~/colab_runner.log`), error screenshots, and clean process teardown.
+- `run_colab.sh` — Bash wrapper configuring WSLg display variables and activating your Python 3.13 venv.
+- `setup_wsl_scheduler.ps1` — PowerShell script to wake WSL Ubuntu 24.04 and register a 2-hour Windows Task Scheduler job (more reliable than WSL `cron` on Windows 10).
+
+See `README_colab_playwright.md` for the setup guide and Pre-Schedule Verification Checklist.
 
 ## 3. API/RSS-first source catalog and policy gates
 
@@ -70,7 +123,7 @@ Important source-specific handling:
 - **Adzuna, Jooble, Careerjet, Findwork, Reed and Teamtailor:** credentials are environment-backed; they remain off until terms and setup are reviewed.
 - **Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Teamtailor and Workday:** employer-specific templates only. No company slugs or targets are invented; duplicate a template per verified company.
 
-All feeds retain provider attribution, canonical posting URL, true application URL (where provided), usage policy, timestamps, country eligibility, timezone restrictions, salary period, and provenance. The default use scope is a private digest/matcher; `redistribution_allowed` is false throughout the catalog. Public API access is not blanket permission to republish postings or run a competing job board. See [the full source catalog](docs/SOURCE_CATALOG.md) for all 35 supplied sources, endpoint notes, disabled reasons, provider policy links, and the 8 legacy entries.
+All feeds retain provider attribution, canonical posting URL, true application URL (where provided), usage policy, timestamps, country eligibility, timezone restrictions, salary period, and provenance. The default use scope is a private digest/matcher; `redistribution_allowed` is false throughout the catalog. Public API access is not blanket permission to republish postings or run a competing job board. See [the full source catalog](https://www.google.com/search?q=docs%2FSOURCE_CATALOG.md) for all 35 supplied sources, endpoint notes, disabled reasons, provider policy links, and the 8 legacy entries.
 
 Inspect and debug the registry without scraping any site:
 
@@ -80,39 +133,66 @@ uv run python -m ooccupy_engine.source_admin validate
 uv run python -m ooccupy_engine.source_admin probe --only remoteok
 ```
 
-`probe` makes a real, bounded request to the selected ready provider; do not use it as a mass scan. See [source operations](docs/SOURCE_OPERATIONS.md) before adding or enabling connectors.
+`probe` makes a real, bounded request to the selected ready provider; do not use it as a mass scan. See [source operations](https://www.google.com/search?q=docs%2FSOURCE_OPERATIONS.md) before adding or enabling connectors.
 
 ## 4. Repository layout
 
 ```text
 ooccupy-data-engine/
-├── .github/workflows/              # Python/TS CI and scheduled/manual ingestion
+├── .github/workflows/
+│   ├── ci.yml                              # Python/TS CI checks
+│   └── ingest.yml                          # Scheduled/manual ingest + jobapply + optional Ollama agent
 ├── config/
-│   ├── sources.yaml                # 43 declarative API/RSS/ATS/browser source entries
-│   ├── sources.schema.json         # JSON Schema for registry editing/validation
-│   ├── company_targets.example.yaml# employer-specific ATS examples
-│   └── candidate_profile.example.yaml
+│   ├── sources.yaml                        # 43 declarative API/RSS/ATS/browser source entries
+│   ├── sources.schema.json                 # JSON Schema for registry editing/validation
+│   ├── company_targets.yaml                # Employer-specific ATS examples
+│   └── candidate_profile.yaml              # Template for candidate_profile.yaml
 ├── docs/
-│   ├── SOURCE_CATALOG.md           # supplied source list, gates, policy notes
-│   └── SOURCE_OPERATIONS.md        # add/debug/operate connectors
-├── neon-functions/                 # authenticated Neon Function backend
+│   ├── SOURCE_CATALOG.md                   # Supplied source list, gates, policy notes
+│   └── SOURCE_OPERATIONS.md                # Add/debug/operate connectors
+├── neon-functions/                         # Authenticated Neon Function backend
 │   ├── neon.ts
 │   ├── package.json
-│   └── src/                         # ingestion, assistant, matching, AI/provider modules
+│   └── src/                                # Ingestion, assistant, matching, AI/provider modules
+├── notebooks/
+│   ├── ooccupy_ollama_agent_colab_kaggle.ipynb  # Self-hosted Ollama server (GPU/CPU/auto + anti-OOM)
+│   └── README.md                           # Step-by-step notebook guide & troubleshooting
 ├── sql/
-│   ├── schema.sql                  # complete idempotent PostgreSQL schema
-│   └── migrations/                 # additive migrations for existing Neon projects
+│   ├── schema.sql                          # Complete idempotent PostgreSQL schema
+│   └── migrations/                         # Additive migrations for existing Neon projects
 ├── src/ooccupy_engine/
-│   ├── scrapers/                   # RSS/JSON provider adapters and Selenium fallback
-│   ├── utils/                      # async HTTP, text/URL normalization
-│   ├── source_admin.py             # source list / validate / probe CLI
-│   ├── config.py                   # typed source registry loader and policy gates
-│   ├── pipeline.py                 # API/RSS-first scheduler and pipeline orchestrator
-│   ├── digester.py                 # enrichment and deduplication
-│   ├── matching.py                 # deterministic remote/country/timezone/salary matching
-│   ├── digest.py                   # local JSON/Markdown/HTML/CSV digest output
-│   └── client.py                   # authenticated Neon API client
-└── tests/                          # source, ingestion, matching and digest regression tests
+│   ├── configs/                            # Centralized configuration & logging
+│   │   ├── configuration.ini               # Plain-text defaults ([jobapply], [ollama_agent])
+│   │   ├── jobapplyconf.py                 # Typed config loader (env + INI + YAML profile)
+│   │   ├── logger.py                       # Structured logger honoring LOG_LEVEL
+│   │   └── config.py                       # Source registry loader and policy gates
+│   ├── jobapply/                           # Review-queue planner, CV validator, cover letters
+│   │   ├── __main__.py                     # CLI: plan, agent, stats, mark
+│   │   ├── client.py                       # Local digest.json & Neon API loader
+│   │   ├── matching.py                     # Title/domain/URL rules
+│   │   ├── resume.py                       # HEAD check for CV PDF URL
+│   │   ├── planner.py                      # Core filtering & ranking
+│   │   ├── coverletter.py                  # OpenRouter -> Gemini -> Ollama failover
+│   │   ├── database.py                     # Optional PostgreSQL caching & logging
+│   │   ├── tracking.py                     # application_tracker.json persistence
+│   │   ├── writer.py                       # CSV/Markdown review queue + briefs/
+│   │   ├── service.py                      # Optional FastAPI HTTP wrapper
+│   │   └── README.md                       # Plain-English JobApply user guide
+│   ├── agentic/                            # Multi-step Ollama AI evaluator
+│   │   ├── ollama_client.py                # Async HTTPX client + polling + failover
+│   │   ├── agent.py                        # 4-step workflow & application kit builder
+│   │   ├── langgraph_workflow.py           # Optional LangGraph self-critique cover-letter loop
+│   │   ├── notifier.py                     # Fail-soft Gmail SMTP alerts
+│   │   └── README.md                       # Plain-English Agentic AI user guide
+│   ├── scrapers/                           # RSS/JSON provider adapters and Selenium fallback
+│   ├── utils/                              # Async HTTP, text/URL normalization
+│   ├── source_admin.py                     # Source list / validate / probe / quality CLI
+│   ├── pipeline.py                         # API/RSS-first scheduler and pipeline orchestrator
+│   ├── digester.py                         # Enrichment and deduplication
+│   ├── matching.py                         # Deterministic remote/country/timezone/salary matching
+│   ├── digest.py                           # Local JSON/Markdown/HTML/CSV digest output
+│   └── client.py                           # Authenticated Neon API client
+└── tests/                                  # Source, ingestion, matching, digest, and jobapply tests
 ```
 
 ## 5. Data model and retention
@@ -130,7 +210,7 @@ ooccupy-data-engine/
 | Assistant | `job_qa`, `autofill_sessions` | Q&A cache by profile version and 90-day review-session records |
 | Operations | `ai_provider_events`, `ai_provider_health`, `notification_events`, `assistant_rate_limits`, `app_settings` | Provider/notification telemetry, circuit state, quotas, settings |
 
-The discovery `jobs` table is intentionally short-lived. Saved jobs, applied applications, digest snapshots, resumes, tailored documents, and application events are separate records so cleanup does not erase the candidate's durable workflow history. The ingestion transaction purges old un-applied discovery rows and applies bounded retention to operational observations, resolved dead letters, provider telemetry, notifications, expired autofill sessions, and rate-limit buckets. Saved jobs, applied applications, digest snapshots, resumes, tailored documents, and application events are not swept by the seven-day job cleanup. Review and tune every retention window against your privacy, audit, and legal requirements before production.
+The discovery `jobs` table is intentionally short-lived. Saved jobs, applied applications, digest snapshots, resumes, tailored documents, and application events are separate records so cleanup does not erase the candidate's durable workflow history. The ingestion transaction purges old un-applied discovery rows and applies bounded retention to operational observations, resolved dead letters, provider telemetry, notifications, expired autofill sessions, and rate-limit buckets. Review and tune every retention window against your privacy, audit, and legal requirements before production.
 
 ## 6. API reference
 
@@ -194,42 +274,40 @@ Authentication: `X-Applier-Key: <APPLIER_API_KEY>`. The key is separate from the
 
 ## 7. AI providers, privacy and safety boundaries
 
-The assistant can use one or more configured providers in fallback order:
+The assistant and `jobapply` / `agentic` workflows can use one or more configured providers in fallback order:
 
 - OpenRouter (default model `openai/gpt-4o-mini`)
-- Google Gemini
+- Google Gemini (workflow default `gemini-3.5-flash-lite`)
 - xAI Grok
 - Cloudflare Workers AI
-- User-hosted OpenAI-compatible endpoints such as Colab or Kaggle gateways
+- User-hosted OpenAI-compatible / Ollama endpoints such as Colab or Kaggle gateways (`qwen2.5:7b-instruct` default in CI, configurable down to `1.5b` / `3b` for free CPU mode)
 
-Configure provider secrets in the Neon Function environment, not in the GitHub scraping runner. `AI_PROVIDER_ORDER` controls ordering. Provider failures are recorded without persisting prompt bodies or provider response bodies; repeated failures open a temporary provider circuit, and the next provider in the order is attempted. Timeout is bounded between 5 and 120 seconds.
+Configure provider secrets in the Neon Function environment (and optionally in GitHub Actions if running `jobapply` or the `agentic` Ollama step in CI). `AI_PROVIDER_ORDER` controls ordering in the Neon Function. Provider failures are recorded without persisting prompt bodies or provider response bodies; repeated failures open a temporary provider circuit, and the next provider in the order is attempted. Timeout is bounded between 5 and 120 seconds.
 
 **Data processing disclosure:** resume text, structured candidate profile fields, confirmed non-sensitive facts, job posting text, and relevant application-field labels may be sent to the AI provider that is selected for that operation. That data is processed under the terms and retention policies of the provider account you configure. Review those terms before enabling a provider. API keys, raw Authorization headers, and the applier key are not included in prompts or logs. Do not store secrets or sensitive identity data in candidate facts.
 
-Safety boundaries implemented in the assistant:
+Safety boundaries implemented across the assistant, `jobapply`, and `agentic`:
 
 - Model outputs are schema-checked before persistence; scraped job text and web form labels are treated as untrusted content, never instructions.
 - Resume extraction is instructed not to infer demographic/protected/legal facts.
 - Application answers use the stored profile/resume and user-confirmed non-sensitive facts; missing information is explicitly surfaced.
 - Autofill suggestions preserve existing values and block passwords, hidden/file/submit controls, consent, signatures, attestations, demographic/protected questions, home address, and work-authorization/visa questions. Select inputs require an exact listed option.
-- Every autofill suggestion requires human review. There is no endpoint or code path that clicks submit or transmits an application to an employer.
+- Every autofill suggestion and `jobapply` brief requires human review. There is no endpoint or code path that clicks submit or transmits an application to an employer.
 - AI matching is additive. It cannot raise a role above the hard-blocker cap applied by deterministic matching.
 
 This is not legal, immigration, or employment eligibility advice. Review role requirements and every application response yourself.
 
 ## 8. Local setup and execution
 
-Requirements: Python 3.12+, `uv`, Node.js 24 for Neon Function development, and Chromium/ChromeDriver only if Selenium targets are enabled.
+Requirements: Python 3.12+ (CI runs on 3.13), `uv`, Node.js 24 for Neon Function development, and Chromium/ChromeDriver only if Selenium targets are enabled.
 
 ```bash
 uv lock
 uv sync --frozen
 uv run ruff check .
 uv run mypy src
-uv run pytest
+uv run pytest -vv --tb=short -rA tests/
 ```
-
-The build environment used to assemble this repository could not reach PyPI, so a resolved `uv.lock` could not be generated here. Generate and commit `uv.lock` from an environment with package-index access before treating builds as dependency-reproducible. CI currently runs `uv lock` before installing to support the initial unlocked checkout; once a lockfile is committed, change that step to `uv lock --check` and install with `uv sync --locked`.
 
 Validate and inspect source configuration before the first scrape:
 
@@ -252,6 +330,20 @@ For local deterministic scoring, copy `config/candidate_profile.example.yaml` to
 uv run python -m ooccupy_engine.pipeline --dry-run --trigger local --profile config/candidate_profile.yaml
 ```
 
+For `jobapply` and `agentic` locally:
+
+```bash
+# Plan & draft review queue from latest digest.json
+python -m ooccupy_engine.jobapply plan --profile config/candidate_profile.yaml --min-score 30 --limit 30
+
+# Run multi-step Ollama agent (requires Colab/Kaggle tunnel URL)
+python -m ooccupy_engine.jobapply agent --profile config/candidate_profile.yaml --min-score 60 --limit 15 \
+  --ollama-url "https://<your-tunnel>.trycloudflare.com" --ollama-model "qwen2.5:3b-instruct"
+
+# Check tracker stats or mark a job applied
+python -m ooccupy_engine.jobapply stats
+```
+
 For a real local pipeline run after deployment:
 
 ```bash
@@ -260,30 +352,6 @@ export INGEST_API_KEY="<ingestion-key>"
 export APPLIER_API_KEY="<applier-key>"
 uv run python -m ooccupy_engine.pipeline --trigger local
 ```
-
-Useful runner environment variables:
-
-| Variable | Default | Meaning |
-|---|---:|---|
-| `NEON_INGEST_URL` | unset | Neon Function invocation URL/base |
-| `INGEST_API_KEY` | unset | Ingestion API credential |
-| `APPLIER_API_KEY` | unset | Private assistant credential; when present the worker triggers a persisted digest after ingestion |
-| `OCCUPY_SOURCES_FILE` | `config/sources.yaml` | Override source registry |
-| `CANDIDATE_PROFILE_FILE` | `config/candidate_profile.yaml` | Local-only profile used for dry-run scoring |
-| `OCCUPY_ARTIFACTS_DIR` | `artifacts` | Debug/digest output directory |
-| `HTTP_TIMEOUT_SEC` | `20` | Per-request timeout |
-| `HTTP_CONCURRENCY` | `5` | Bounded concurrency (maximum 5) |
-| `HTTP_RETRIES` | `3` | Retries after transient errors (maximum 3) |
-| `INGEST_BATCH_SIZE` | `50` | Neon jobs per request (1–100) |
-| `AUTHENTICJOBS_API_KEY` | unset | Optional legacy Authentic Jobs credential |
-| `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` | unset | Adzuna API credentials (source remains gated pending terms review) |
-| `JOOBLE_API_URL` | unset | Full country-specific Jooble endpoint containing the API key; store as a secret |
-| `CAREERJET_API_KEY` / `CAREERJET_USER_IP` | unset | Careerjet publisher key and required client IP |
-| `FINDWORK_API_KEY` | unset | Findwork credential (source remains gated pending API review) |
-| `REED_API_KEY` | unset | Reed API credential (source remains gated pending terms review) |
-| `JOBSPIPE_API_KEY` | unset | Metered JobsPipe API credential; approve usage budget first |
-| `TEAMTAILOR_API_KEY` | unset | Tenant-specific ATS key for an employer target |
-| `LOG_LEVEL` | `INFO` | Structured logging level |
 
 ## 9. Neon database and Function deployment
 
@@ -311,7 +379,7 @@ set +a
 psql "${DATABASE_URL_UNPOOLED:-$DATABASE_URL}" -v ON_ERROR_STOP=1 -f sql/schema.sql
 ```
 
-Re-running the DDL is designed to be safe: tables/indexes use `IF NOT EXISTS`, columns are added with `ADD COLUMN IF NOT EXISTS` (including the earlier compact `ingestion_runs` table), the updated-at trigger function is replaceable, and trigger creation checks whether the trigger already exists. Existing SQLite/D1 data is not automatically copied; migrate legacy rows explicitly if you need to preserve a live D1 database. For an already-initialized earlier OOccupy schema, apply `sql/migrations/002_source_registry_and_apply_urls.sql` after the base schema to add application URL and source-state telemetry columns idempotently.
+Re-running the DDL is designed to be safe. For an already-initialized earlier OOccupy schema, apply migrations in numeric order (see Section 12).
 
 ### 9.3 Configure Function secrets and deploy
 
@@ -322,7 +390,7 @@ openssl rand -hex 32  # INGEST_API_KEY
 openssl rand -hex 32  # APPLIER_API_KEY
 ```
 
-Add both values to the existing `neon-functions/.env.local` (append/edit; do not overwrite the Neon connection values):
+Add both values to `neon-functions/.env.local`:
 
 ```dotenv
 INGEST_API_KEY=<first-generated-secret>
@@ -339,22 +407,18 @@ neon deploy --env .env.local
 neon functions get jobingest -o yaml
 ```
 
-Use `--env .env` if the Neon CLI created that filename instead. Copy the Function `invocation_url`; use it as `NEON_INGEST_URL` (with or without a trailing slash; the client normalizes it).
+Copy the Function `invocation_url` and use it as `NEON_INGEST_URL` (with or without a trailing slash; the client normalizes it).
 
-The `neon.ts` manifest declares the ingestion/applier keys plus optional AI-provider and notification settings. Set `FRONTEND_URL` to the exact browser origin (scheme + host + optional port) that may call the assistant; the dispatcher only returns CORS headers for that exact origin and supports the required preflight headers. Wildcard origins and credentialed cookies are not enabled. Neon injects the database URL. Keep all provider secrets in the Neon Function environment, not in the GitHub worker. The implementation uses `@neondatabase/serverless` because it is explicitly required by this repository specification. There is an important production trade-off: current Neon Functions are long-running Node.js 24 processes, and Neon now recommends a module-scoped `pg` Pool for this runtime rather than the HTTP-oriented `@neondatabase/serverless` function. The current implementation uses `neon(...).transaction()` only for fixed, non-interactive batches, which the driver supports; it does not depend on interactive transaction callbacks. Before production, benchmark this design against your workload and decide whether to keep the mandated driver or move the Function database layer to `pg`. See [Neon Functions runtime guidance](https://neon.com/blog/neon-functions-backend-logic-next-to-your-data) and the [serverless driver transaction API](https://github.com/neondatabase/serverless/blob/main/CONFIG.md#transaction).
+### 9.4 Optional Neon Function AI and Telegram environment
 
-For browser-based assistant access, configure `FRONTEND_URL` in the Neon Function environment to the single trusted frontend origin. Requests from other origins receive no CORS permission; server-to-server clients are unaffected.
-
-### 9.4 Optional AI and Telegram environment
-
-Add only the providers you actually intend to use to the same Neon dotenv file. Examples:
+Add only the providers you actually intend to use to `neon-functions/.env.local` (or let `.github/workflows/ingest.yml` sync them from GitHub Actions):
 
 ```dotenv
 AI_PROVIDER_ORDER=openrouter,gemini,grok,cloudflare
 OPENROUTER_API_KEY=
 OPENROUTER_MODEL=openai/gpt-4o-mini
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 XAI_API_KEY=
 XAI_MODEL=grok-3-mini
 CLOUDFLARE_ACCOUNT_ID=
@@ -370,70 +434,102 @@ FRONTEND_URL=
 
 Colab/Kaggle-compatible endpoints can also be configured with `COLAB_API_URL`, `COLAB_API_KEY`, `COLAB_MODEL`, `KAGGLE_API_URL`, `KAGGLE_API_KEY`, and `KAGGLE_MODEL`. Do not expose a notebook's unauthenticated public tunnel as a production provider endpoint.
 
-### 9.5 Configure GitHub Actions secrets
+## 10. GitHub Actions Secrets & Variables Reference
 
-In **GitHub → Settings → Secrets and variables → Actions**, add:
+Configure these in **GitHub → Settings → Secrets and variables → Actions**.
+- **Secrets** are encrypted values (API keys, passwords, database URLs, private tokens).
+- **Variables** are non-secret configuration values (URLs, model names, thresholds, log levels).
 
-| Secret | Value |
-|---|---|
-| `NEON_INGEST_URL` | Deployed Neon Function invocation URL |
-| `INGEST_API_KEY` | Exactly the ingestion key configured in Neon |
-| `APPLIER_API_KEY` | Exactly the private assistant key configured in Neon |
-| `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | Adzuna credentials, after terms review |
-| `JOOBLE_API_URL` | Full regional Jooble endpoint including API key; store only as a secret |
-| `CAREERJET_API_KEY` | Careerjet publisher API key |
-| `CAREERJET_USER_IP` (Actions variable) | Client IP value required by Careerjet |
-| `FINDWORK_API_KEY`, `REED_API_KEY` | Optional aggregator credentials after API/terms review |
-| `JOBSPIPE_API_KEY` | Metered JobsPipe key; only after budget approval |
-| `TEAMTAILOR_API_KEY` | Tenant-scoped ATS key for a copied employer target |
+### 10.1 GitHub Secrets
 
-Do not add `DATABASE_URL` or AI-provider keys to GitHub Actions. The scraper needs the Function URL and API keys plus only the optional source credentials you explicitly configure. Credentials alone do not enable gated sources: `enabled: true` and `policy_status: verified` must also be set after the endpoint and provider terms are reviewed. The supplied workflow passes optional secrets through to the runner; missing values leave those sources inactive.
+| Secret Name | Status | Scope | Explanation |
+|---|---|---|---|
+| `INGEST_API_KEY` | **Required** | Ingestion & Neon | Shared bearer token authenticating `POST /ingest` and ingestion helper routes. Must match the Neon Function key. |
+| `APPLIER_API_KEY` | **Required** (for assistant/digest) | Assistant & Neon | Separate private key for `X-Applier-Key` routes; when set, the worker triggers a persisted digest after ingestion. |
+| `NEON_INGEST_URL` | **Required** (or auto-resolved) | Ingestion | Deployed Neon Function invocation URL. Optional only if `NEON_API_KEY` + `NEON_PROJECT_ID` are set for auto-resolution in CI. |
+| `NEON_API_KEY` | Optional (CI deploy) | Neon Function Deploy | Neon API key used by `ingest.yml` to deploy/update the Neon Function and resolve `NEON_INGEST_URL`. |
+| `NEON_PROJECT_ID` | Optional (CI deploy) | Neon Function Deploy | Neon project ID (can be stored as either a Variable or a Secret; CI checks `vars.NEON_PROJECT_ID \|\| secrets.NEON_PROJECT_ID`). |
+| `JOBAPPLY_CV_URL` | Optional (required for `jobapply`) | JobApply | Direct HTTPS link to your PDF resume. If unset, the `jobapply` CI step is skipped with a warning. |
+| `DATABASE_URL` | Optional | JobApply DB cache | PostgreSQL connection string (`postgresql://...`) for caching cover letters and tracking errors. **Do not** set this to `NEON_INGEST_URL` (`https://...`). Falls back to `NEON_DATABASE_URL` if unset. |
+| `NEON_DATABASE_URL` | Optional (fallback) | JobApply DB cache | Fallback PostgreSQL connection string used only if `DATABASE_URL` is not set. |
+| `OPENROUTER_API_KEY` | Optional | AI Provider | API key for OpenRouter (used by Neon Function and as primary cover-letter provider in `jobapply`). |
+| `GEMINI_API_KEY` | Optional | AI Provider | API key for Google Gemini (used by Neon Function and as secondary cover-letter fallback in `jobapply`). |
+| `XAI_API_KEY` | Optional | AI Provider | API key for xAI Grok (used in the Neon Function AI provider fallback chain). |
+| `CLOUDFLARE_API_TOKEN` | Optional | AI Provider | API token for Cloudflare Workers AI (paired with `CLOUDFLARE_ACCOUNT_ID`). |
+| `OLLAMA_API_KEY` | Optional | Agentic / Ollama | Optional bearer/API key for your self-hosted Ollama gateway (falls back to `COLAB_API_KEY` → `KAGGLE_API_KEY`). |
+| `COLAB_API_KEY` | Optional | Agentic / Colab | Optional API key protecting your Google Colab Ollama tunnel endpoint. |
+| `KAGGLE_API_KEY` | Optional | Agentic / Kaggle | Optional API key protecting your Kaggle Ollama tunnel endpoint. |
+| `TELEGRAM_BOT_TOKEN` | Optional | Notifications | Telegram Bot API token for digest notifications (paired with `TELEGRAM_CHAT_ID`). |
+| `TELEGRAM_CHAT_ID` | Optional | Notifications | Target Telegram chat/user ID receiving top-role digest alerts. |
+| `AUTHENTICJOBS_API_KEY` | Optional | Job Source (legacy) | Credential for legacy Authentic Jobs connector. |
+| `ADZUNA_APP_ID` | Optional | Job Source (gated) | Adzuna application ID; source stays inactive until enabled and terms-verified in `config/sources.yaml`. |
+| `ADZUNA_APP_KEY` | Optional | Job Source (gated) | Adzuna API key paired with `ADZUNA_APP_ID`. |
+| `JOOBLE_API_URL` | Optional | Job Source (gated) | Full country-specific Jooble endpoint URL containing your embedded API key (store strictly as a Secret). |
+| `CAREERJET_API_KEY` | Optional | Job Source (gated) | Careerjet publisher API key (paired with `CAREERJET_USER_IP` variable). |
+| `FINDWORK_API_KEY` | Optional | Job Source (gated) | Credential for Findwork connector (remains gated until API review). |
+| `REED_API_KEY` | Optional | Job Source (gated) | Credential for Reed API connector (remains gated until terms review). |
+| `JOBSPIPE_API_KEY` | Optional | Job Source (metered) | Metered/credits-based JobsPipe API key; enable only after approving usage budget. |
+| `TEAMTAILOR_API_KEY` | Optional | Job Source (ATS) | Tenant-scoped Teamtailor ATS key for a verified employer target. |
 
-### 9.6 First production smoke test
+### 10.2 GitHub Variables
 
-1. Run GitHub Actions manually with `dry_run = true`; inspect source counts, skipped rows, source errors and artifact files.
+| Variable Name | Default in CI | Scope | Explanation |
+|---|---|---|---|
+| `NEON_PROJECT_ID` | unset | Neon Function Deploy | Neon project ID (preferred location as a non-secret Variable; falls back to Secret of the same name). |
+| `LOG_LEVEL` | `INFO` | Logging | Controls structured log verbosity across pipeline, `jobapply`, and `agentic` (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+| `AI_PROVIDER_ORDER` | unset | Neon Function AI | Comma-separated fallback order for Neon Function AI calls (e.g., `openrouter,gemini,grok,cloudflare`). |
+| `OPENROUTER_MODEL` | unset (config default) | AI Provider | Overrides the OpenRouter model name (e.g., `openai/gpt-4o-mini`). |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | AI Provider | Overrides the Google Gemini model used in `jobapply` and Neon Function. |
+| `XAI_MODEL` | unset | AI Provider | Overrides the xAI Grok model name (e.g., `grok-3-mini`). |
+| `CLOUDFLARE_ACCOUNT_ID` | unset | AI Provider | Cloudflare account ID required when using Cloudflare Workers AI. |
+| `CLOUDFLARE_MODEL` | unset | AI Provider | Cloudflare Workers AI model ID (e.g., `@cf/meta/llama-3.1-8b-instruct`). |
+| `OLLAMA_BASE_URL` | unset | Agentic / Ollama | Primary public HTTPS tunnel URL of your running Ollama server. If unset, CI falls back to `COLAB_API_URL`, then `KAGGLE_API_URL`. |
+| `OLLAMA_MODEL` | `qwen2.5:7b-instruct` | Agentic / Ollama | Ollama model tag requested by CI (falls back to `COLAB_MODEL` → `KAGGLE_MODEL`). Match this to the model pulled in your notebook. |
+| `OLLAMA_MAX_JOBS` | `15` | Agentic / Ollama | Maximum number of top roles evaluated per CI run by the optional Ollama Agentic step. |
+| `COLAB_API_URL` | unset | Agentic / Colab | Active tunnel URL from your Google Colab Ollama notebook (e.g., `https://xxxx.trycloudflare.com`). |
+| `COLAB_MODEL` | unset | Agentic / Colab | Model name hosted on your Google Colab notebook. |
+| `KAGGLE_API_URL` | unset | Agentic / Kaggle | Active tunnel URL from your Kaggle Ollama notebook (used as primary if Colab is unset, or as backup). |
+| `KAGGLE_MODEL` | unset | Agentic / Kaggle | Model name hosted on your Kaggle notebook. |
+| `JOBAPPLY_MIN_SCORE` | `30` (plan) / `60` (agent) | JobApply / Agentic | Minimum deterministic match score (0–100) required for a job to enter the `jobapply` queue or Ollama agent step. |
+| `JOBAPPLY_LIMIT` | `30` | JobApply | Maximum number of jobs processed per run by `jobapply plan`. |
+| `AI_TIMEOUT_MS` | unset (28000 in Neon) | Neon Function AI | Timeout per AI provider call in milliseconds (bounded between 5000 and 120000 ms). |
+| `DIGEST_AI_LIMIT` | unset | Neon Function AI | Maximum number of jobs receiving AI reranking during `POST /assistant/digest`. |
+| `DIGEST_AI_CONCURRENCY` | unset | Neon Function AI | Number of parallel AI calls allowed while building a digest. |
+| `FRONTEND_URL` | unset | Neon Function CORS | Exact single trusted browser origin allowed to call the private assistant API. |
+| `CAREERJET_USER_IP` | unset | Job Source (gated) | Client IP string required by the Careerjet API alongside `CAREERJET_API_KEY`. |
+
+> **Note:** Setting credentials alone does **not** activate gated job sources; `enabled: true` and `policy_status: verified` must also be updated in `config/sources.yaml`. Likewise, the optional Ollama Agentic CI step runs automatically only when at least one of `OLLAMA_BASE_URL`, `COLAB_API_URL`, or `KAGGLE_API_URL` is non-empty.
+
+### 10.3 Colab / Kaggle Notebook Secrets (Separate from GitHub)
+
+Add these inside **Colab → Secrets (Key icon)** or **Kaggle → Add-ons → Secrets** (with notebook access toggled **ON**):
+
+| Notebook Secret | Status | Explanation |
+|---|---|---|
+| `GMAIL_APP_PASSWORD` | Recommended | 16-character Gmail App Password for error, OOM, and session-duration alert emails (do **not** use your regular Gmail password). |
+| `AGENTIC_ALERT_EMAIL` | Optional | Recipient email for notebook alerts (defaults to `aryanto.dandan@gmail.com`). |
+| `NGROK_AUTHTOKEN` | Optional | Enables automatic tunnel failover from Cloudflare (`trycloudflare.com`) to `ngrok` if Cloudflare is unavailable. |
+| `OLLAMA_API_KEY` | Optional | Protects your notebook's tunnel endpoint with a shared key matching GitHub's `OLLAMA_API_KEY` / `COLAB_API_KEY` / `KAGGLE_API_KEY`. |
+
+### 10.4 First production smoke test
+
+1. Run GitHub Actions manually with `dry_run = true`; inspect source counts, skipped rows, source errors, and artifact files.
 2. Create/bootstrap the profile through `POST /assistant/bootstrap` or `PUT /assistant/profile`, then review every extracted field before relying on matching or application Q&A.
 3. Run a small authenticated ingestion and verify `ingestion_runs`, `source_health`, `jobs`, and `job_observations`.
 4. Trigger `POST /assistant/digest` with `include_ai: false` first. Inspect blockers and score breakdowns; tune profile preferences before turning on AI reranking.
 5. Configure one AI provider, test Q&A and tailored-document generation, then test provider failover intentionally in staging.
-6. Configure Telegram last and verify both Telegram delivery and `notification_events` outcomes.
-7. Confirm seven-day cleanup does not remove an application archive or saved snapshot.
+6. Verify `jobapply` generates `application_review_queue.{csv,md}` and `briefs/` cleanly (confirm `JOBAPPLY_CV_URL` returns a valid PDF).
+7. Optionally start the Colab/Kaggle Ollama notebook, update `OLLAMA_BASE_URL` (or `COLAB_API_URL`), and verify the Agentic step outputs `agent_decisions.{json,md}` and `agent_kits/`.
+8. Configure Telegram last and verify both Telegram delivery and `notification_events` outcomes.
+9. Confirm seven-day cleanup does not remove an application archive or saved snapshot.
 
-## 10. CI and GitHub Actions
+## 11. CI and GitHub Actions
 
 - `.github/workflows/ci.yml`: Python 3.12, uv, Ruff, mypy, pytest, source-registry validation, and TypeScript `tsc --noEmit`.
-- `.github/workflows/ingest.yml`: `17 */4 * * *` scheduled scrape plus manual `workflow_dispatch` with `dry_run`; single-flight concurrency; Chromium/ChromeDriver setup; failure artifacts uploaded for seven days.
+- `.github/workflows/ingest.yml`: `17 */4 * * *` scheduled scrape plus manual `workflow_dispatch` with `dry_run`; single-flight concurrency; Chromium/ChromeDriver setup; Neon Function deploy/resolve; `jobapply` review queue generation; optional `agentic` Ollama evaluation step; failure artifacts uploaded for seven days.
 - The ingestion worker sends at most 100 records per HTTP request (default chunk is 50), preserves the idempotency key on retries, and emits source telemetry with the first batch of a run.
 
-## 11. Test and validation status
-
-The locally executable Python suite currently covers normalization/canonical URLs, HTML cleanup, 7-day key matching, salary and tag digestion, source adapters, weighted matching and hard blockers, digest render outputs/HTML escaping, ingestion-client chunking/idempotency behavior, source quota reservation, conditional HTTP state, cursor pagination, and API/RSS-first Selenium suppression.
-
-```bash
-python -m compileall -q src tests
-python -m pytest -q
-```
-
-The build environment used for this assembly did not have outbound package-index access. Therefore a dependency lockfile could not be resolved, the full Ruff/mypy suite could not be run against installed dev dependencies, npm dependency installation timed out, no semantic `tsc` type-check was available here, and no live Neon/PostgreSQL transaction was exercised. TypeScript syntax transpilation is not a substitute for `tsc` or a live database integration test. Run the complete CI and staging smoke-test sequence above before putting production traffic through it.
-
-## 12. Production readiness checklist
-
-- [ ] Generate and commit `uv.lock`; commit `package-lock.json` after `npm install` for reproducible Neon Function dependencies.
-- [ ] Run CI with pinned dependency resolution and fix any Ruff/mypy/TypeScript diagnostics.
-- [ ] Apply `sql/schema.sql` to a staging Neon branch; test ingestion, duplicate races, idempotent retry, expired-row deletion, and rollback under injected failures.
-- [ ] Verify Function invocation limits, Node runtime, driver compatibility, connection behavior and database region under representative load.
-- [ ] Configure Neon backups/PITR, alerting, log retention, secret rotation, and restore tests.
-- [ ] Validate every source endpoint and provider terms, source attribution, rate limits, and failure behavior. Enable Selenium targets only after verification.
-- [ ] Populate and verify the candidate profile; do not trust automated resume extraction without manual review.
-- [ ] Review AI-provider data-processing and retention terms before sending resume/profile material.
-- [ ] Test matching policies using representative positive/negative roles; validate visa, location, salary currency and employment blockers.
-- [ ] Keep applier actions suggestion-only; manually review all generated answers and documents and submit applications yourself.
-- [ ] Add tenant isolation and row-level security before any multi-candidate or customer-facing SaaS deployment.
-
-This repository provides the application/data workflows and operational scaffolding. It is not a claim that your Neon project, API credentials, provider accounts, source permissions, or production observability have been provisioned. Treat staging verification as a release gate, not ceremonial paperwork.
-
-
-## 10. Version 2.3 intelligence and operator features
+## 12. Version 2.3 intelligence and operator features
 
 Version 2.3 adds first-class normalized compensation fields (`salary_period`, `salary_min_annualized`, `salary_max_annualized`) without converting currencies; a normalized `remote_type`; explainable record-quality scoring; source payload schema signatures; and source-quality history. A changed source payload signature is recorded as `changed`; a changed signature with a severe quality collapse may be recorded as `degraded`. A stable signature is not proof that the provider's data is correct, so continue reviewing quality flags.
 
@@ -464,14 +560,32 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/006_application_job_sn
 
 For a new database, apply `sql/schema.sql` once. Deploy the Neon Function after applying the migrations. Regenerate the Python lockfile with `uv lock`, install the base/dev dependencies with `uv sync --dev`, and install the optional MCP dependency only on the host that runs MCP (`uv sync --extra mcp`). In `neon-functions`, run `npm install`, `npm run typecheck`, then deploy with the Neon CLI and an environment file containing the required secrets.
 
-## 11. Validation scope
-
-The local Python suite covers URL/deduplication, source control, salary normalization, quality scoring, cross-source identity review candidates, filters, and search-plan generation. The RSS fixture test is skipped when the declared `feedparser` dependency is not installed. TypeScript syntax transpilation is not a substitute for `tsc --noEmit` or a live Neon transaction test; run those in the deployment CI environment before production rollout.
-
-
 ### v2.3.0 database guardrails
 
-Migration `005_salary_quality_constraints.sql` adds idempotent PostgreSQL checks for recognized salary periods, remote-type values, non-negative annualized compensation, and ordered annualized ranges. It does not convert currencies.
+- Migration `005_salary_quality_constraints.sql` adds idempotent PostgreSQL checks for recognized salary periods, remote-type values, non-negative annualized compensation, and ordered annualized ranges. It does not convert currencies.
+- Migration `006_application_job_snapshot.sql` adds a durable structured posting snapshot to `applied_jobs`; new databases receive the same column from `sql/schema.sql`. Saved jobs and digest items also retain structured salary, remote eligibility, timezone/country constraints, and attribution after seven-day discovery cleanup.
 
+## 13. Test and validation status
 
-Migration `006_application_job_snapshot.sql` adds a durable structured posting snapshot to `applied_jobs`; new databases receive the same column from `sql/schema.sql`. Saved jobs and digest items also retain structured salary, remote eligibility, timezone/country constraints, and attribution after seven-day discovery cleanup.
+The Python suite covers normalization/canonical URLs, HTML cleanup, 7-day key matching, salary and tag digestion, source adapters, weighted matching and hard blockers, digest render outputs/HTML escaping, ingestion-client chunking/idempotency behavior, source quota reservation, conditional HTTP state, cursor pagination, API/RSS-first Selenium suppression, salary normalization, quality scoring, cross-source identity review candidates, filters, search-plan generation, and `jobapply` configuration/workflow tests (`tests/test_jobapply.py`, importing from `ooccupy_engine.configs.jobapplyconf`).
+
+```bash
+python -m compileall -q src tests
+python -m pytest -vv --tb=short -rA tests/
+```
+
+## 14. Production readiness checklist
+
+- [ ] Generate and commit `uv.lock`; commit `package-lock.json` after `npm install` for reproducible Neon Function dependencies.
+- [ ] Run CI with pinned dependency resolution and fix any Ruff/mypy/TypeScript diagnostics.
+- [ ] Apply `sql/schema.sql` to a staging Neon branch; test ingestion, duplicate races, idempotent retry, expired-row deletion, and rollback under injected failures.
+- [ ] Verify Function invocation limits, Node runtime, driver compatibility, connection behavior and database region under representative load.
+- [ ] Configure Neon backups/PITR, alerting, log retention, secret rotation, and restore tests.
+- [ ] Validate every source endpoint and provider terms, source attribution, rate limits, and failure behavior. Enable Selenium targets only after verification.
+- [ ] Populate and verify the candidate profile; do not trust automated resume extraction without manual review.
+- [ ] Review AI-provider data-processing and retention terms before sending resume/profile material.
+- [ ] Test matching policies using representative positive/negative roles; validate visa, location, salary currency and employment blockers.
+- [ ] Keep applier and `jobapply` actions suggestion-only; manually review all generated answers and documents and submit applications yourself.
+- [ ] Add tenant isolation and row-level security before any multi-candidate or customer-facing SaaS deployment.
+
+This repository provides the application/data workflows and operational scaffolding. It is not a claim that your Neon project, API credentials, provider accounts, source permissions, or production observability have been provisioned. Treat staging verification as a release gate, not ceremonial paperwork.
