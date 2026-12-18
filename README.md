@@ -117,7 +117,7 @@ See `src/ooccupy_engine/agentic/README.md` for the full end-user guide and FAQ.
 
 ### Colab / Kaggle Ollama Notebook (`notebooks/`)
 
-`notebooks/ooccupy_ollama_agent_colab_kaggle.ipynb` turns a free **Google Colab** or **Kaggle** session into a private Ollama server for `agentic/`:
+`notebooks/ooccupy_agentic.ipynb` turns a free **Google Colab** or **Kaggle** session into a private Ollama server for `agentic/`:
 
 * Top **`#@param` Control Panel** to choose `RUN_MODE` (`auto`, `gpu`, or `cpu`), `MODEL_CHOICE`, and `CUSTOM_MODEL`.
 
@@ -133,13 +133,13 @@ See `notebooks/README.md` for step-by-step setup, secret toggles, and troublesho
 
 To automatically trigger **Runtime → Run all** on Google Colab every 2 hours using a persistent logged-in Chrome/Chromium profile (`~/colab-profile`), the companion automation bundle includes:
 
-* `run_colab.py` — Playwright script using `launch_persistent_context`, stable DOM readiness checks, pop-up handling, `Control+F9` + menu fallback, rotating logs (`~/colab_runner.log`), error screenshots, and clean process teardown.
+* `notebooks/scheduling/run_colab.py` — Playwright script using `launch_persistent_context`, stable DOM readiness checks, pop-up handling, `Control+F9` + menu fallback, rotating logs (`~/colab_runner.log`), error screenshots, and clean process teardown.
 
-* `run_colab.sh` — Bash wrapper configuring WSLg display variables and activating your Python 3.13 venv.
+* `notebooks/scheduling/run_colab.sh` — Bash wrapper configuring WSLg display variables and activating your Python 3.13 venv.
 
-* `setup_wsl_scheduler.ps1` — PowerShell script to wake WSL Ubuntu 24.04 and register a 2-hour Windows Task Scheduler job (more reliable than WSL `cron` on Windows 10).
+* `notebooks/scheduling/setup_scheduler.ps1` — PowerShell script to wake WSL Ubuntu 24.04 and register a 2-hour Windows Task Scheduler job (more reliable than WSL `cron` on Windows 10).
 
-See `README_colab_playwright.md` for the setup guide and Pre-Schedule Verification Checklist.
+See `notebooks/scheduling/INSTRUCTION.md` for the setup guide and Pre-Schedule Verification Checklist.
 
 ## 3. API/RSS-first source catalog and policy gates
 
@@ -180,63 +180,175 @@ uv run python -m ooccupy_engine.source_admin probe --only remoteok
 
 ## 4. Repository layout
 
-```
+```text
 ooccupy-data-engine/
-├── .github/workflows/
-│   ├── ci.yml                              # Python/TS CI checks
-│   └── ingest.yml                          # Scheduled/manual ingest + jobapply + optional Ollama agent
+├── .github/
+│   └── workflows/
+│       ├── dev_on_check.yml
+│       ├── ingest.yml                  # Scheduled/manual ingest + jobapply + optional
+│       └── validation.yml              # Python/TS CI checks
+├── .gitignore
+├── assets/
+│   ├── jobapply/
+│   │   ├── diagram_architecture_overview.png
+│   │   ├── diagram_provider_failover.png
+│   │   └── diagram_request_lifecycle.png
+│   └── neonflow.webp
 ├── config/
-│   ├── sources.yaml                        # 43 declarative API/RSS/ATS/browser source entries
-│   ├── sources.schema.json                 # JSON Schema for registry editing/validation
-│   ├── company_targets.example.yaml        # Employer-specific ATS examples
-│   └── candidate_profile.example.yaml      # Template for candidate_profile.yaml
+│   ├── candidate_profile.yaml # Template for candidate_profile.yaml
+│   ├── company_targets.yaml   # Employer-specific ATS examples
+│   ├── search_filters.yaml    
+│   ├── sources.schema.json    # JSON Schema for registry editing/validation
+│   └── sources.yaml           # 43 declarative API/RSS/ATS/browser source entries
 ├── docs/
-│   ├── SOURCE_CATALOG.md                   # Supplied source list, gates, policy notes
-│   └── SOURCE_OPERATIONS.md                # Add/debug/operate connectors
-├── neon-functions/                         # Authenticated Neon Function backend
+│   ├── PERSONAL_GUIDE.md
+│   ├── REFERENCE_REVIEW.md
+│   ├── SOURCE_CATALOG.md
+│   └── SOURCE_OPERATIONS.md
+├── neon-functions/
+│   ├── local-server.mjs
 │   ├── neon.ts
 │   ├── package.json
-│   └── src/                                # Ingestion, assistant, matching, AI/provider modules
+│   ├── src/
+│   │   ├── ai.ts
+│   │   ├── assistant-matching.ts
+│   │   ├── assistant-schema.ts
+│   │   ├── assistant-workflow-schema.ts
+│   │   ├── assistant-workflows.ts
+│   │   ├── assistant.ts
+│   │   ├── auth.ts
+│   │   ├── db.ts
+│   │   ├── index.ts
+│   │   ├── ingest.ts
+│   │   ├── recent-keys.ts
+│   │   ├── schema.ts
+│   │   └── url.ts
+│   ├── tests/
+│   │   └── neon-functions.test.ts
+│   └── tsconfig.json
 ├── notebooks/
-│   ├── ooccupy_ollama_agent_colab_kaggle.ipynb  # Self-hosted Ollama server (GPU/CPU/auto + anti-OOM)
-│   └── README.md                           # Step-by-step notebook guide & troubleshooting
+│   ├── ooccupy_agentic.ipynb   # Self-hosted Ollama server (GPU/CPU/auto + anti-OOM)
+│   ├── README.md               # Step-by-step notebook guide & troubleshooting
+│   └── scheduling/
+│       ├── INSTRUCTION.md
+│       ├── run_colab.py
+│       ├── run_colab.sh
+│       └── setup_scheduler.ps1
+├── pyproject.toml
+├── README.md
 ├── sql/
-│   ├── schema.sql                          # Complete idempotent PostgreSQL schema
-│   └── migrations/                         # Additive migrations for existing Neon projects
-├── src/ooccupy_engine/
-│   ├── configs/                            # Centralized configuration & logging
-│   │   ├── configuration.ini               # Plain-text defaults ([jobapply], [ollama_agent])
-│   │   ├── jobapplyconf.py                 # Typed config loader (env + INI + YAML profile)
-│   │   ├── logger.py                       # Structured logger honoring LOG_LEVEL
-│   │   └── config.py                       # Source registry loader and policy gates
-│   ├── jobapply/                           # Review-queue planner, CV validator, cover letters
-│   │   ├── __main__.py                     # CLI: plan, agent, stats, mark
-│   │   ├── client.py                       # Local digest.json & Neon API loader
-│   │   ├── matching.py                     # Title/domain/URL rules
-│   │   ├── resume.py                       # HEAD check for CV PDF URL
-│   │   ├── planner.py                      # Core filtering & ranking
-│   │   ├── coverletter.py                  # OpenRouter -> Gemini -> Ollama failover
-│   │   ├── database.py                     # Optional PostgreSQL caching & logging
-│   │   ├── tracking.py                     # application_tracker.json persistence
-│   │   ├── writer.py                       # CSV/Markdown review queue + briefs/
-│   │   ├── service.py                      # Optional FastAPI HTTP wrapper
-│   │   └── README.md                       # Plain-English JobApply user guide
-│   ├── agentic/                            # Multi-step Ollama AI evaluator
-│   │   ├── ollama_client.py                # Async HTTPX client + polling + failover
-│   │   ├── agent.py                        # 4-step workflow & application kit builder
-│   │   ├── langgraph_workflow.py           # Optional LangGraph self-critique cover-letter loop
-│   │   ├── notifier.py                     # Fail-soft Gmail SMTP alerts
-│   │   └── README.md                       # Plain-English Agentic AI user guide
-│   ├── scrapers/                           # RSS/JSON provider adapters and Selenium fallback
-│   ├── utils/                              # Async HTTP, text/URL normalization
-│   ├── source_admin.py                     # Source list / validate / probe / quality CLI
-│   ├── pipeline.py                         # API/RSS-first scheduler and pipeline orchestrator
-│   ├── digester.py                         # Enrichment and deduplication
-│   ├── matching.py                         # Deterministic remote/country/timezone/salary matching
-│   ├── digest.py                           # Local JSON/Markdown/HTML/CSV digest output
-│   └── client.py                           # Authenticated Neon API client
-└── tests/                                  # Source, ingestion, matching, digest, and jobapply tests
-
+│   ├── migrations/
+│   │   ├── 002_source_registry_and_apply_urls.sql
+│   │   ├── 003_assistant_cockpit_and_quality.sql
+│   │   ├── 004_identity_review_snapshots.sql
+│   │   ├── 005_salary_quality_constraints.sql
+│   │   └── 006_application_job_snapshot.sql
+│   ├── README.md
+│   ├── schema.sql
+│   └── verify_ingest_schema.sql
+├── src/
+│   └── ooccupy_engine/
+│       ├── agentic/                    # Multi-step Ollama AI evaluator
+│       │   ├── agent.py                # 4-step workflow & application kit builder
+│       │   ├── langgraph_workflow.py   # Optional LangGraph self-critique cover-letter loop
+│       │   ├── notifier.py             # Fail-soft Gmail SMTP alerts
+│       │   ├── ollama_client.py        # Async HTTPX client + polling + failover
+│       │   ├── README.md               
+│       │   └── __init__.py             # Plain-English Agentic AI user guide
+│       ├── configs/                # Centralized configuration & logging
+│       │   ├── config.py           # Plain-text defaults ([jobapply], [ollama_agent])
+│       │   ├── configuration.ini   # Typed config loader (env + INI + YAML profile)
+│       │   ├── jobapplyconf.py     # Structured logger honoring LOG_LEVEL
+│       │   ├── logger.py           # Source registry loader and policy gates
+│       │   └── __init__.py
+│       ├── connector/
+│       │   ├── client.py
+│       │   ├── quality.py
+│       │   └── __init__.py
+│       ├── core/
+│       │   ├── constants.py
+│       │   ├── identity.py
+│       │   ├── models.py
+│       │   ├── raw_models.py
+│       │   ├── validators.py
+│       │   └── __init__.py
+│       ├── digests/
+│       │   ├── digconstants.py
+│       │   ├── digest.py
+│       │   ├── digester.py
+│       │   ├── digextractors.py
+│       │   ├── digmodels.py
+│       │   ├── renderers.py
+│       │   └── __init__.py
+│       ├── jobapply/               # Review-queue planner, CV validator, cover letters
+│       │   ├── agent.py            
+│       │   ├── client.py           # Local digest.json & Neon API loader
+│       │   ├── coverletter.py      # OpenRouter -> Gemini -> Ollama failover
+│       │   ├── database.py         # Optional PostgreSQL caching & logging
+│       │   ├── matching.py         # Title/domain/URL rules
+│       │   ├── models.py           
+│       │   ├── planner.py          # Core filtering & ranking
+│       │   ├── README.md           # application_tracker.json persistence
+│       │   ├── resume.py           # HEAD check for CV PDF URL
+│       │   ├── service.py          # Optional FastAPI HTTP wrapper
+│       │   ├── tracking.py         # Plain-English JobApply user guide
+│       │   ├── writer.py           # CSV/Markdown review queue + briefs/
+│       │   ├── __init__.py
+│       │   └── __main__.py         # CLI: plan, agent, stats, mark
+│       ├── mcp/
+│       │   ├── api_client.py
+│       │   ├── exceptions.py
+│       │   ├── mcp_server.py
+│       │   ├── test_mcp.py
+│       │   ├── tools.py
+│       │   └── __init__.py
+│       ├── pipeline.py
+│       ├── scrapers/
+│       │   ├── auth.py
+│       │   ├── base.py
+│       │   ├── json_parsers.py
+│       │   ├── metadata.py
+│       │   ├── parse_helpers.py
+│       │   ├── rss_json.py
+│       │   ├── rss_parsers.py
+│       │   └── __init__.py
+│       ├── search/
+│       │   ├── filters.py
+│       │   ├── matching.py
+│       │   ├── salary.py
+│       │   ├── search_plan.py
+│       │   └── __init__.py
+│       ├── selenium/
+│       │   ├── debug_artifacts.py
+│       │   ├── driver_context.py
+│       │   ├── exceptions.py
+│       │   ├── extractors.py
+│       │   ├── retry_utils.py
+│       │   ├── selenium_driver.py
+│       │   └── __init__.py
+│       ├── source_admin.py
+│       ├── utils/
+│       │   ├── constants.py
+│       │   ├── http.py
+│       │   ├── http_client.py
+│       │   ├── http_limiter.py
+│       │   ├── http_retry.py
+│       │   ├── text.py
+│       │   ├── text_html.py
+│       │   ├── text_normalize.py
+│       │   ├── text_url.py
+│       │   └── __init__.py
+│       └── __init__.py
+└── tests/
+    ├── test_client.py
+    ├── test_dedup.py
+    ├── test_digest.py
+    ├── test_digester.py
+    ├── test_intelligence.py
+    ├── test_jobapply.py
+    ├── test_matching.py
+    ├── test_sources.py
+    └── test_source_control.py
 ```
 
 ## 5. Data model and retention
@@ -381,7 +493,7 @@ uv run python -m ooccupy_engine.pipeline --dry-run --trigger local
 
 Outputs under `artifacts/` include normalized JSON, Markdown/HTML/CSV digest representations, and Selenium debug captures. Dry-run mode does not call Neon, request recent/applied keys, or run the Neon assistant.
 
-For local deterministic scoring, copy `config/candidate_profile.example.yaml` to `config/candidate_profile.yaml`, populate only verified fields, and run:
+For local deterministic scoring, copy `config/candidate_profile.yaml` to `config/candidate_profile.yaml`, populate only verified fields, and run:
 
 ```
 uv run python -m ooccupy_engine.pipeline --dry-run --trigger local --profile config/candidate_profile.yaml
@@ -602,7 +714,7 @@ Add these inside **Colab → Secrets (Key icon)** or **Kaggle → Add-ons → Se
 
 ## 11. CI and GitHub Actions
 
-* `.github/workflows/ci.yml`: Python 3.12, uv, Ruff, mypy, pytest, source-registry validation, and TypeScript `tsc --noEmit`.
+* `.github/workflows/dev_on_check.yml` and `.github/workflows/validation.yml`: Python 3.12, uv, Ruff, mypy, pytest, source-registry validation, and TypeScript `tsc --noEmit`.
 
 * `.github/workflows/ingest.yml`: `17 */4 * * *` scheduled scrape plus manual `workflow_dispatch` with `dry_run`; single-flight concurrency; Chromium/ChromeDriver setup; Neon Function deploy/resolve; `jobapply` review queue generation; optional `agentic` Ollama evaluation step; failure artifacts uploaded for seven days.
 
