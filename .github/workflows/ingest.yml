@@ -237,7 +237,7 @@ jobs:
     env:
       RUN_TRIGGER: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
-      LOG_LEVEL: INFO
+      LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
       PYTHONPATH: src
 
     steps:
@@ -430,11 +430,15 @@ jobs:
         shell: bash
         env:
           JOBAPPLY_CV_URL:      ${{ secrets.JOBAPPLY_CV_URL }}
-          DATABASE_URL:         ${{ secrets.NEON_INGEST_URL }}
+          DATABASE_URL:         ${{ secrets.DATABASE_URL || secrets.NEON_DATABASE_URL }}
           OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_MODEL:     ${{ vars.OPENROUTER_MODEL }}
-          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL }}
+          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          OLLAMA_BASE_URL:      ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
+          OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
+          OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
+          LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
           OCCUPY_ARTIFACTS_DIR: artifacts
           JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '30' }}
           JOBAPPLY_LIMIT:       ${{ vars.JOBAPPLY_LIMIT || '30' }}
@@ -444,8 +448,10 @@ jobs:
           DIGEST_JSON="${{ steps.digest_json.outputs.path }}"
           echo "Using digest JSON: $DIGEST_JSON"
 
+          echo "LOG_LEVEL=${LOG_LEVEL}"
           echo "OPENROUTER_MODEL=${OPENROUTER_MODEL:-(unset → config default)}"
           echo "GEMINI_MODEL=${GEMINI_MODEL:-(unset → config default)}"
+          echo "OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-(unset)}"
           echo "JOBAPPLY_PROFILE=${JOBAPPLY_PROFILE:-(unset → auto-discover)}"
 
           if [[ -z "${JOBAPPLY_CV_URL:-}" ]]; then
@@ -461,6 +467,7 @@ jobs:
 
           RC=0
           uv run --frozen --extra jobapply python -m ooccupy_engine.jobapply plan \
+            --profile "${JOBAPPLY_PROFILE}" \
             --digest-file "$DIGEST_JSON" \
             --min-score "${JOBAPPLY_MIN_SCORE}" \
             --limit "${JOBAPPLY_LIMIT}" || RC=$?
@@ -473,6 +480,32 @@ jobs:
           echo "=== jobapply artifacts ==="
           ls -laR artifacts/jobapply/ 2>/dev/null || echo "(none)"
           exit $RC
+
+      - name: Run jobapply Ollama Agent (Colab / Kaggle, optional)
+        id: jobapply_agent
+        if: always() && steps.digest_json.outputs.path != '' && (vars.OLLAMA_BASE_URL != '' || vars.COLAB_API_URL != '' || vars.KAGGLE_API_URL != '')
+        continue-on-error: true
+        shell: bash
+        env:
+          JOBAPPLY_CV_URL:      ${{ secrets.JOBAPPLY_CV_URL }}
+          OLLAMA_BASE_URL:      ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
+          OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
+          OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
+          LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
+          OCCUPY_ARTIFACTS_DIR: artifacts
+          JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '60' }}
+          JOBAPPLY_LIMIT:       ${{ vars.OLLAMA_MAX_JOBS || '15' }}
+          JOBAPPLY_PROFILE:     config/candidate_profile.yaml
+        run: |
+          set -uo pipefail
+          DIGEST_JSON="${{ steps.digest_json.outputs.path }}"
+          uv run --frozen --extra jobapply python -m ooccupy_engine.jobapply agent \
+            --profile "${JOBAPPLY_PROFILE}" \
+            --digest-file "$DIGEST_JSON" \
+            --min-score "${JOBAPPLY_MIN_SCORE}" \
+            --limit "${JOBAPPLY_LIMIT}" \
+            --ollama-url "${OLLAMA_BASE_URL}" \
+            --ollama-model "${OLLAMA_MODEL}" 
 
       - name: Upload debug and dry-run artifacts
         if: always()
