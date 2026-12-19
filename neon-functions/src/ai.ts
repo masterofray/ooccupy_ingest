@@ -32,12 +32,19 @@ interface ProviderConfig {
 
 const DEFAULT_MODELS: Record<AiProviderName, string> = {
   openrouter: "openai/gpt-4o-mini",
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-3.5-flash-lite",
   grok: "grok-3-mini",
   cloudflare: "@cf/meta/llama-3.1-8b-instruct",
-  colab: "default",
-  kaggle: "default",
+  colab: "qwen2.5:3b-instruct",
+  kaggle: "qwen2.5:3b-instruct",
 };
+
+function normalizeOpenAiEndpoint(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/chat/completions")) return trimmed;
+  if (trimmed.endsWith("/v1")) return `${trimmed}/chat/completions`;
+  return `${trimmed}/v1/chat/completions`;
+}
 
 function providersFromEnv(): ProviderConfig[] {
   const configured: Record<AiProviderName, ProviderConfig | null> = {
@@ -61,15 +68,15 @@ function providersFromEnv(): ProviderConfig[] {
       model: process.env.CLOUDFLARE_MODEL || DEFAULT_MODELS.cloudflare,
       endpoint: `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run`, kind: "cloudflare",
     } : null,
-    colab: process.env.COLAB_API_URL && process.env.COLAB_API_KEY ? {
-      name: "colab", key: process.env.COLAB_API_KEY,
+    colab: process.env.COLAB_API_URL ? {
+      name: "colab", key: process.env.COLAB_API_KEY || "",
       model: process.env.COLAB_MODEL || DEFAULT_MODELS.colab,
-      endpoint: process.env.COLAB_API_URL, kind: "openai",
+      endpoint: normalizeOpenAiEndpoint(process.env.COLAB_API_URL), kind: "openai",
     } : null,
-    kaggle: process.env.KAGGLE_API_URL && process.env.KAGGLE_API_KEY ? {
-      name: "kaggle", key: process.env.KAGGLE_API_KEY,
+    kaggle: process.env.KAGGLE_API_URL ? {
+      name: "kaggle", key: process.env.KAGGLE_API_KEY || "",
       model: process.env.KAGGLE_MODEL || DEFAULT_MODELS.kaggle,
-      endpoint: process.env.KAGGLE_API_URL, kind: "openai",
+      endpoint: normalizeOpenAiEndpoint(process.env.KAGGLE_API_URL), kind: "openai",
     } : null,
   };
   const requested = (process.env.AI_PROVIDER_ORDER || "openrouter,gemini,grok,cloudflare,colab,kaggle")
@@ -138,9 +145,11 @@ async function callProvider(
         body: JSON.stringify({ messages: [{ role: "system", content: system }, { role: "user", content: user }], max_tokens: maxTokens, temperature: 0.2 }),
       });
     } else {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (provider.key) headers.authorization = `Bearer ${provider.key}`;
       response = await fetch(provider.endpoint, {
         method: "POST", signal: controller.signal,
-        headers: { "content-type": "application/json", authorization: `Bearer ${provider.key}` },
+        headers,
         body: JSON.stringify({ model: provider.model, messages: [{ role: "system", content: system }, { role: "user", content: user }], max_tokens: maxTokens, temperature: 0.2, response_format: { type: "json_object" } }),
       });
     }

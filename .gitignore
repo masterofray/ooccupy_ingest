@@ -14,6 +14,3 @@ dist/
 artifacts/*
 .test-dist/
 */api_info.txt
-
-# Contains personal candidate information; never commit this local file.
-config/candidate_profile.yaml

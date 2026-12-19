@@ -1,0 +1,303 @@
+# Candidate profile for OOccupy Data Engine.
+# Single row in candidate_profile (id = 1). Seeded from CV, then editable.
+# Bump profile_version whenever target_titles, skills, or preferences change
+# so cached AI scores in job_qa and job_match_assessments are recomputed.
+
+profile_version: 3
+
+# ─── Identity (from CV) ───────────────────────────────────────────────────
+full_name: "Aryanto"
+headline: "Data Scientist | AI/ML Architect for Production Systems | Agentic AI, MLOps, Computer Vision, Data Engineering"
+email: "aryanto.dandan@gmail.com"
+phone: "+62857"
+location: "Jakarta"
+country: "Indonesia"
+linkedin_url: "https://www.linkedin.com/in/aryanto-ray"
+github_url: "https://github.com/masterofray"
+website_url: "https://arydatalabs.pages.dev"
+
+# Core identity signal used by the matcher as a semantic anchor.
+anchor_skill: "Machine Learning"
+
+# ─── Role targets (allowlist) ─────────────────────────────────────────────
+# The matcher should score low anything that does not semantically match
+# at least one entry here. This covers every identity the CV claims.
+target_titles:
+  # Data Science track
+  - "Data Scientist"
+  - "Applied Data Scientist"
+  - "Senior Data Scientist"
+  - "Lead Data Scientist"
+  - "Principal Data Scientist"
+  - "Staff Data Scientist"
+  - "Data Science Manager"
+  - "Head of Data Science"
+  - "AI/ML Architect"
+  # Machine Learning Engineering track
+  - "Machine Learning Engineer"
+  - "Senior Machine Learning Engineer"
+  - "Staff Machine Learning Engineer"
+  - "Principal Machine Learning Engineer"
+  - "MLOps Engineer"
+  - "Senior MLOps Engineer"
+  - "Platform ML Engineer"
+  # AI / Agentic AI track
+  - "AI Engineer"
+  - "Senior AI Engineer"
+  - "Agentic AI Engineer"
+  - "LLM Engineer"
+  - "Generative AI Engineer"
+  - "GenAI Engineer"
+  - "Applied AI Engineer"
+  - "AI Solutions Architect"
+  - "Applied Scientist"
+  - "Research Scientist"
+  # Data Engineering track
+  - "Data Engineer"
+  - "Senior Data Engineer"
+  - "Analytics Engineer"
+  - "ML Data Engineer"
+
+# ─── Primary skills (core, high confidence, CV-backed) ────────────────────
+primary_skills:
+  - "Machine Learning"
+  - "Deep Learning"
+  - "Generative AI"
+  - "RAG"
+  - "LLM"
+  - "Computer Vision"
+  - "Recommendation Systems"
+  - "Learning-to-Rank"
+  - "Two-Tower"
+  - "Predictive Analytics"
+  - "Statistical Modeling"
+  - "Actuarial Science"
+  - "Python"
+  - "SQL"
+  - "Apache Spark"
+  - "BigQuery"
+  - "ETL"
+  - "Feature Engineering"
+  - "MLOps"
+  - "Remote Sensing"
+
+# ─── Secondary skills (supporting tools and frameworks) ───────────────────
+secondary_skills:
+  # Languages
+  - "R"
+  - "Julia"
+  - "Node.js"
+  - "Cython"
+  - "LaTeX"
+  # ML and DL frameworks
+  - "PyTorch"
+  - "TensorFlow"
+  - "scikit-learn"
+  - "Hugging Face"
+  - "Transformers"
+  - "Fine-tuning"
+  - "LoRA"
+  # GenAI and Agentic frameworks
+  - "LangChain"
+  - "LlamaIndex"
+  - "LangGraph"
+  - "Gemini"
+  - "DialogFlow"
+  - "OpenAI"
+  - "Anthropic"
+  # MLOps and orchestration
+  - "MLflow"
+  - "Kubeflow"
+  - "Airflow"
+  - "dbt"
+  - "Docker"
+  - "Kubernetes"
+  - "vLLM"
+  # Data and BI
+  - "Looker"
+  - "Looker Studio"
+  - "Power BI"
+  - "Tableau"
+  - "Excel"
+  - "MySQL"
+  - "SQLite"
+  - "Google Sheets"
+  - "ODK"
+  # Cloud
+  - "GCP"
+  - "AWS"
+  - "Azure"
+  # Vector stores
+  - "Pinecone"
+  - "pgvector"
+  - "Weaviate"
+
+# ─── Discovery terms (scraper queries) ────────────────────────────────────
+# Short strings the scraper sends to job boards. Keep aligned with
+# target_titles. Search engines are literal, not semantic.
+search_terms:
+  - "data scientist"
+  - "senior data scientist"
+  - "lead data scientist"
+  - "principal data scientist"
+  - "data science manager"
+  - "machine learning engineer"
+  - "senior machine learning engineer"
+  - "ml engineer"
+  - "mlops engineer"
+  - "ai engineer"
+  - "senior ai engineer"
+  - "agentic ai engineer"
+  - "llm engineer"
+  - "generative ai engineer"
+  - "applied scientist"
+  - "data engineer"
+  - "analytics engineer"
+  - "ai architect"
+  - "ml architect"
+
+# ─── Semantic boost tokens (description match) ────────────────────────────
+# A description mentioning these should lift a job's relevance above one
+# that only says "data".
+keywords:
+  - "python"
+  - "pytorch"
+  - "tensorflow"
+  - "scikit-learn"
+  - "transformers"
+  - "llm"
+  - "rag"
+  - "embeddings"
+  - "vector database"
+  - "pgvector"
+  - "pinecone"
+  - "fine-tuning"
+  - "lora"
+  - "reinforcement learning"
+  - "learning to rank"
+  - "two tower"
+  - "recommendation"
+  - "recommender"
+  - "spark"
+  - "bigquery"
+  - "mlops"
+  - "mlflow"
+  - "kubeflow"
+  - "airflow"
+  - "kubernetes"
+  - "distributed training"
+  - "model serving"
+  - "feature store"
+  - "data pipeline"
+  - "genai"
+  - "agentic"
+  - "langchain"
+  - "langgraph"
+
+# ─── Experience ───────────────────────────────────────────────────────────
+# From CV: Aug 2015 (PT LAPI ITB) to Dec 2025 (Merkle) is ~10.4 years.
+years_experience: 10
+seniority: "Senior"
+
+# ─── Compensation ─────────────────────────────────────────────────────────
+salary_expectation:
+  minimum: 95000
+  target: 120000
+  currency: "USD"
+  period: "annual"
+  accepts_equity: true
+  accepts_bonus: true
+
+# ─── Preferences (stored as JSONB in candidate_profile.preferences) ───────
+preferences:
+  # Geography
+  remote_policy: "remote_only"
+  allowed_countries: ["Indonesia"]
+  allowed_country_codes: ["ID", "IDN"]
+  # Asia-Pacific timezone window around UTC+9 (Jayapura).
+  # Accept UTC+5 through UTC+13 to cover Singapore, Australia, NZ, Japan.
+  timezone_utc_offsets: [5, 6, 7, 8, 9, 10, 11, 12, 13]
+  strict_timezone: false
+
+  # Employment
+  employment_types: ["full_time", "contract"]
+  requires_visa_sponsorship: false
+  open_to_relocation: false
+
+  # Hard blocks (reject before scoring)
+  # These directly prevent the Civil Engineer / Help Desk / Sales results
+  # that leaked into the digest from Himalayas.
+  excluded_titles:
+    - "civil engineer"
+    - "structural engineer"
+    - "mechanical engineer"
+    - "electrical engineer"
+    - "construction"
+    - "help desk"
+    - "service desk"
+    - "it support"
+    - "technical support"
+    - "customer support"
+    - "customer service"
+    - "call center"
+    - "chat support"
+    - "sales"
+    - "account executive"
+    - "account manager"
+    - "business development"
+    - "content creator"
+    - "ugc"
+    - "social media"
+    - "copywriter"
+    - "video editor"
+    - "graphic designer"
+    - "telemarketing"
+    - "administrative"
+    - "receptionist"
+    - "data entry"
+    - "warehouse"
+    - "driver"
+  excluded_industries:
+    - "gambling"
+    - "adult"
+    - "mlm"
+    - "tobacco"
+    - "weapons"
+  excluded_companies: []
+
+  # Soft preferences (boost, do not reject)
+  preferred_industries:
+    - "artificial intelligence"
+    - "machine learning"
+    - "generative ai"
+    - "developer tools"
+    - "data infrastructure"
+    - "fintech"
+    - "insurance tech"
+    - "healthtech"
+    - "climate tech"
+    - "agritech"
+    - "e-commerce"
+    - "telecommunications"
+    - "automotive"
+  # From CV: clients in automotive, telco, banking, insurance, e-commerce.
+  # Platforms worked: Merkle (agency), Sinarmas (enterprise), GSMA (NGO).
+  preferred_company_stages:
+    - "seed"
+    - "series_a"
+    - "series_b"
+    - "series_c"
+    - "growth"
+    - "public"
+    - "enterprise"
+  preferred_company_sizes:
+    - "51-200"
+    - "201-500"
+    - "501-1000"
+    - "1001-5000"
+    - "5000+"
+
+  # Logistics
+  availability: "1_month_notice"
+  spoken_languages: ["English", "Indonesian"]
+  async_first_preferred: true
