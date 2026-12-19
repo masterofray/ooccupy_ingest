@@ -440,8 +440,8 @@ jobs:
           OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
           LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
           OCCUPY_ARTIFACTS_DIR: artifacts
-          JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '30' }}
-          JOBAPPLY_LIMIT:       ${{ vars.JOBAPPLY_LIMIT || '30' }}
+          JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '60' }}
+          JOBAPPLY_LIMIT:       ${{ vars.JOBAPPLY_LIMIT || '100' }}
           JOBAPPLY_PROFILE:     config/candidate_profile.yaml
         run: |
           set -uo pipefail
@@ -494,7 +494,7 @@ jobs:
           LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
           OCCUPY_ARTIFACTS_DIR: artifacts
           JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '60' }}
-          JOBAPPLY_LIMIT:       ${{ vars.OLLAMA_MAX_JOBS || '15' }}
+          JOBAPPLY_LIMIT:       ${{ vars.OLLAMA_MAX_JOBS || '100' }}
           JOBAPPLY_PROFILE:     config/candidate_profile.yaml
         run: |
           set -uo pipefail
