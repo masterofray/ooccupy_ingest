@@ -14,6 +14,7 @@ __modified__   = "2026-12-18"
 
 """Generate tailored cover letters via OpenRouter -> Gemini -> Ollama failover."""
 
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -120,7 +121,18 @@ class OpenRouterProvider:
                 error_code="bad_response", provider=self.name,
             ) from exc
         if not isinstance(content, str) or not content.strip():
-            raise ProviderError("empty response content", error_code="bad_response", provider=self.name)
+            msg = payload.get("choices", [{}])[0].get("message", {}) if isinstance(payload, dict) else {}
+            finish = payload.get("choices", [{}])[0].get("finish_reason", "") if isinstance(payload, dict) else ""
+            routed_model = payload.get("model", self.model) if isinstance(payload, dict) else self.model
+            # Some reasoning/free models return output under 'reasoning' when content is blank
+            reasoning = msg.get("reasoning") if isinstance(msg, dict) else None
+            if isinstance(reasoning, str) and len(reasoning.strip()) >= 120 and "dear " in reasoning.casefold():
+                return reasoning.strip()
+            raise ProviderError(
+                f"empty response content (routed_model={routed_model}, finish_reason={finish})",
+                error_code="bad_response",
+                provider=self.name,
+            )
         return content.strip()
 
     def _raise_for_status(self, response: httpx.Response) -> None:
@@ -176,7 +188,21 @@ class GeminiProvider:
                 config=config,
             )
         except Exception as exc:
-            self._raise_provider_error(exc)
+            exc_code = getattr(exc, "code", None)
+            if exc_code == 400 and "thinking_config" in cfg_kwargs:
+                logger.info("Gemini %s rejected thinking_config (400); retrying without it.", self.model)
+                cfg_kwargs.pop("thinking_config", None)
+                config = types.GenerateContentConfig(**cfg_kwargs)  # type: ignore[arg-type]
+                try:
+                    response = await client.aio.models.generate_content(
+                        model=self.model,
+                        contents=user,
+                        config=config,
+                    )
+                except Exception as retry_exc:
+                    self._raise_provider_error(retry_exc)
+            else:
+                self._raise_provider_error(exc)
 
         text = getattr(response, "text", None)
         if not isinstance(text, str) or not text.strip():
@@ -220,6 +246,7 @@ class OllamaProvider:
         self.model = model
         self._api_key = api_key
         self._timeout = timeout_sec
+        self._semaphore = asyncio.Semaphore(1)
 
     async def generate(self, system: str, user: str) -> str:
         headers = {
@@ -243,8 +270,9 @@ class OllamaProvider:
         }
         url = f"{self.base_url}/api/chat"
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                response = await client.post(url, headers=headers, json=body)
+            async with self._semaphore:
+                async with httpx.AsyncClient(timeout=self._timeout) as client:
+                    response = await client.post(url, headers=headers, json=body)
         except httpx.TimeoutException as exc:
             raise ProviderError(f"timeout: {exc}", error_code="timeout", provider=self.name) from exc
         except httpx.HTTPError as exc:
