@@ -163,11 +163,16 @@ def plan_applications(
         title = _string_field(job, item, "title") or "Untitled role"
         match = match_target_title(title, config.target_titles)
         if config.target_titles and match is None:
-            exclusions[EXCLUSION_NO_TITLE_MATCH] += 1
-            continue
-        matched_target, reason = (
-            match if match is not None else ("", "no_targets_configured")
-        )
+            # Rescue roles with strong description-based match scores from upstream scorer
+            if score >= min(MAX_SCORE_CEIL, config.minimum_score + 15):
+                matched_target, reason = ("", "description_score_rescue")
+            else:
+                exclusions[EXCLUSION_NO_TITLE_MATCH] += 1
+                continue
+        else:
+            matched_target, reason = (
+                match if match is not None else ("", "no_targets_configured")
+            )
 
         if identity in seen_identities:
             exclusions[EXCLUSION_DUPLICATE] += 1
