@@ -24,6 +24,7 @@ from typing import Any
 
 from ..configs import logger
 from .captcha_config import CaptchaConfig
+from .captcha_errors import CaptchaErrorCode
 
 
 @dataclass(slots=True)
@@ -33,6 +34,7 @@ class NativeSolveResult:
     solver: str = ""
     vendor: str = ""
     error: str = ""
+    error_code: CaptchaErrorCode = CaptchaErrorCode.NONE
     attempted: bool = False
 
 
@@ -112,16 +114,16 @@ class StealthHttpSolver:
     ) -> NativeSolveResult:
         """Identify and solve a challenge from a raw HTTP response."""
         if not self._ensure_loaded():
-            return NativeSolveResult(solved=False, error="stealthhttp unavailable")
+            return NativeSolveResult(solved=False, error="stealthhttp unavailable", error_code=CaptchaErrorCode.UNAVAILABLE)
 
         try:
             challenge = self._identify(status_code, headers, body, url)
         except Exception as exc:
             logger.debug("stealthhttp identify failed for %s: %s", url, exc)
-            return NativeSolveResult(solved=False, error=f"identify: {exc}")
+            return NativeSolveResult(solved=False, error=f"identify: {exc}", error_code=CaptchaErrorCode.INTERNAL_ERROR)
 
         if challenge is None:
-            return NativeSolveResult(solved=False, error="no challenge detected")
+            return NativeSolveResult(solved=False, error="no challenge detected", error_code=CaptchaErrorCode.NO_CHALLENGE)
 
         vendor = str(getattr(challenge, "vendor", "") or "")
         logger.info(
@@ -136,11 +138,12 @@ class StealthHttpSolver:
         except Exception as exc:
             logger.warning("Tier 1 solver raised for %s: %s", url, exc)
             return NativeSolveResult(
-                solved=False, vendor=vendor, error=f"solve: {exc}", attempted=True
+                solved=False, vendor=vendor, error=f"solve: {exc}", error_code=CaptchaErrorCode.INTERNAL_ERROR, attempted=True
             )
 
         token = str(getattr(result, "token", "") or getattr(result, "value", "") or "")
-        solved = bool(getattr(result, "success", False) or token)
+        raw_success = getattr(result, "success", None)
+        solved = bool(raw_success) if raw_success is not None else bool(token)
         solver_name = str(getattr(result, "solver", "") or type(result).__name__)
         error = str(getattr(result, "error", "") or "")
 
@@ -155,9 +158,10 @@ class StealthHttpSolver:
 
         return NativeSolveResult(
             solved=solved,
-            token=token,
+            token=token if solved else "",
             solver=solver_name,
             vendor=vendor,
             error=error,
+            error_code=CaptchaErrorCode.NONE if solved else CaptchaErrorCode.SOLVE_FAILED,
             attempted=True,
         )
