@@ -88,6 +88,23 @@ def _build_parser() -> argparse.ArgumentParser:
     agent_parser.add_argument("--ollama-model", default=None, help="Ollama model name.")
     agent_parser.add_argument("--no-covers", action="store_true")
 
+    # fill (semi-auto Playwright ATS form filler)
+    fill_parser = sub.add_parser(
+        "fill",
+        help="Open APPLY_READY kits in Playwright, fill ATS forms, and pause before Submit.",
+    )
+    fill_parser.add_argument("--profile", type=Path, default=None)
+    fill_parser.add_argument("--kits-dir", type=Path, default=Path("artifacts/jobapply/agent_kits"))
+    fill_parser.add_argument("--kit-file", type=Path, default=None)
+    fill_parser.add_argument("--resume-file", type=Path, default=None)
+    fill_parser.add_argument("--screenshots-dir", type=Path, default=None)
+    fill_parser.add_argument("--ollama-url", default=os.getenv("OLLAMA_BASE_URL", ""))
+    fill_parser.add_argument("--ollama-model", default=os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct"))
+    fill_parser.add_argument("--max-jobs", type=int, default=5)
+    fill_parser.add_argument("--headless", action="store_true")
+    fill_parser.add_argument("--dry-run", action="store_true")
+    fill_parser.add_argument("--no-prompt", action="store_true")
+
     # stats
     stats_parser = sub.add_parser("stats", help="Print tracker statistics.")
     stats_parser.add_argument("--profile", type=Path, default=None)
@@ -370,6 +387,38 @@ async def _command_mark_async(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _command_fill_async(args: argparse.Namespace) -> int:
+    from .browser_fill import run_browser_fill
+
+    tracker_path = load_tracker_path(args.profile)
+    reports = await run_browser_fill(
+        kits_dir=args.kits_dir,
+        tracker_path=tracker_path,
+        kit_file=args.kit_file,
+        resume_file=args.resume_file,
+        screenshot_dir=args.screenshots_dir,
+        ollama_url=args.ollama_url,
+        ollama_model=args.ollama_model,
+        headless=args.headless,
+        dry_run=args.dry_run,
+        interactive=not args.no_prompt,
+        max_jobs=args.max_jobs,
+    )
+    print(
+        json.dumps(
+            {
+                "stage": "fill",
+                "processed": len(reports),
+                "submitted_confirmed": sum(1 for r in reports if r.submitted_confirmed),
+                "reports": [r.to_dict() for r in reports],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def _command_stats(args: argparse.Namespace) -> int:
     tracker_path = load_tracker_path(args.profile)
     tracker = ApplicationTracker(tracker_path)
@@ -401,6 +450,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return asyncio.run(_command_mark_async(args))
         if args.command == "agent":
             return asyncio.run(_command_agent_async(args))
+        if args.command == "fill":
+            return asyncio.run(_command_fill_async(args))
         return asyncio.run(_command_plan_async(args))
     except Exception as exc:
         safe_message = _sanitize_error_message(exc, max_len=ERROR_MAX_LEN)
