@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 
 from __future__ import annotations
+
 __author__     = "Aryanto"
 __copyright__  = "Copyright 2026, Masterofray/OOccupy"
 __credits__    = ["aryanto"]
 __license__    = "GNU_Public"
-__version__    = "1.1.0"
+__version__    = "1.2.0"
 __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
@@ -17,17 +18,17 @@ __modified__   = "2026-12-19"
 Reads ``APPLY_READY`` kit JSON files produced by ``ooccupy_engine.agentic``,
 detects the ATS (Greenhouse, Lever, Ashby, or generic HTML forms), fills
 standard profile fields + resume + cover letter + screening Q&A answers,
-attempts an automatic CAPTCHA solve via the three-tier ``captsolver``
-cascade (stealthhttp -> universal-captcha-solver -> playwright-stealth),
-and **always stops before clicking Submit** so the human can review any
-remaining CAPTCHA, auth wall, or edge-case question and trigger the real
-submission that produces the portal's confirmation email.
+runs the configured ``captsolver`` hooks (if enabled), and **always stops
+before clicking Submit** so the human can review any remaining CAPTCHA,
+auth wall, or edge-case question and trigger the real submission.
 """
 
 import json
 import os
 import re
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -42,6 +43,47 @@ from ..captsolver import (
 from ..configs import logger
 from .database import Database
 from .tracking import ApplicationTracker
+
+ACTION_TIMEOUT_MS = 15000
+NAVIGATION_TIMEOUT_MS = 45000
+SCREENSHOT_TIMEOUT_MS = 20000
+ERROR_MAX_LEN = 300
+
+_URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+@)")
+
+
+class FillErrorCode(StrEnum):
+    NONE = "none"
+    NAVIGATION_FAILED = "navigation_failed"
+    AUTH_WALL = "auth_wall"
+    CAPTCHA_UNSOLVED = "captcha_unsolved"
+    RESUME_DOWNLOAD_FAILED = "resume_download_failed"
+    UNEXPECTED_ERROR = "unexpected_error"
+
+
+def redact_error_text(text: str | None, *, max_len: int = ERROR_MAX_LEN) -> str:
+    """Strip embedded URL credentials and clamp error strings for safe logging."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    cleaned = _URL_CREDS_RE.sub(r"\1***:***@", raw)
+    if max_len > 0 and len(cleaned) > max_len:
+        return f"{cleaned[: max_len - 3]}..."
+    return cleaned
+
+
+def _slugify(value: str, *, max_len: int = 40) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (value or "job").casefold()).strip("-")
+    return (slug or "job")[:max_len]
+
+
+def make_screenshot_filename(job_id: str, title: str) -> str:
+    """Build a collision-free pre-submit screenshot filename."""
+    title_slug = _slugify(title, max_len=40)
+    id_slug = _slugify(job_id, max_len=16) if (job_id or "").strip() else ""
+    if id_slug:
+        return f"before_submit_{id_slug}_{title_slug}.png"
+    return f"before_submit_{title_slug}.png"
 
 
 @dataclass(slots=True)
@@ -62,6 +104,7 @@ class FillReport:
     screenshot_path: str = ""
     submitted_confirmed: bool = False
     database_persisted: bool = False
+    error_code: str = FillErrorCode.NONE.value
     error: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -103,7 +146,7 @@ def load_ready_kits(
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:
-            logger.warning("Skipping unreadable kit %s: %s", path, exc)
+            logger.warning("Skipping unreadable kit %s: %s", path, redact_error_text(str(exc)))
             continue
         if not isinstance(data, dict):
             continue
@@ -126,13 +169,25 @@ def _split_name(full_name: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
+def _phrase_matches(norm_label: str, phrase: str) -> bool:
+    """Word-boundary phrase match so e.g. 'email' never matches 'female'."""
+    escaped = re.escape(phrase.strip())
+    if not escaped:
+        return False
+    return re.search(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", norm_label) is not None
+
+
 def match_field_value(
     label_text: str,
     form_answers: dict[str, Any],
     *,
     cover_letter: str = "",
 ) -> tuple[str | None, str]:
-    """Deterministically map a form label/name/placeholder to a kit answer."""
+    """Deterministically map a form label/name/placeholder to a kit answer.
+
+    Uses word-boundary matching and ordered specificity (e.g., ``email address``
+    matches ``email`` before generic ``address`` / ``location``).
+    """
     norm = re.sub(r"[^a-z0-9]+", " ", (label_text or "").casefold()).strip()
     if not norm:
         return None, ""
@@ -143,36 +198,45 @@ def match_field_value(
     if not first_name and full_name:
         first_name, last_name = _split_name(full_name)
 
+    preferred_name = str(form_answers.get("preferred_name") or "").strip()
     qa = form_answers.get("screening_qa")
     qa_dict = qa if isinstance(qa, dict) else {}
 
     def _bool_yes_no(value: Any) -> str:
         return "Yes" if bool(value) else "No"
 
+    # Ordered from most specific to most general.
     patterns: list[tuple[tuple[str, ...], str, str]] = [
-        (("first name", "given name", "fname"), "first_name", first_name),
-        (("last name", "family name", "surname", "lname"), "last_name", last_name),
-        (("full name", "your name", "candidate name"), "full_name", full_name),
-        (("email", "e mail"), "email", str(form_answers.get("email") or "")),
-        (("phone", "mobile", "telephone", "contact number"), "phone", str(form_answers.get("phone") or "")),
-        (("linkedin",), "linkedin_url", str(form_answers.get("linkedin_url") or "")),
-        (("github", "git hub"), "github_url", str(form_answers.get("github_url") or "")),
-        (("portfolio", "website", "personal site", "blog", "other url"), "website_url", str(form_answers.get("website_url") or "")),
-        (("current location", "city", "location", "where are you based", "address"), "location", str(form_answers.get("location") or "")),
-        (("salary", "compensation", "expected pay", "rate expectation"), "salary_expectation", str(form_answers.get("salary_expectation") or "")),
-        (("availability", "start date", "notice period", "when can you start"), "availability", str(form_answers.get("availability") or "")),
-        (("visa", "sponsorship", "work authorization", "require sponsor"), "requires_visa_sponsorship", _bool_yes_no(form_answers.get("requires_visa_sponsorship", False))),
-        (("relocat",), "open_to_relocation", _bool_yes_no(form_answers.get("open_to_relocation", False))),
-        (("cover letter", "additional information", "note to hiring"), "cover_letter", cover_letter),
+        (("preferred name", "nickname", "goes by"), "preferred_name", preferred_name),
+        (("first name", "given name", "fname", "first"), "first_name", first_name),
+        (("last name", "family name", "surname", "lname", "last"), "last_name", last_name),
+        (("full name", "your name", "candidate name", "legal name"), "full_name", full_name),
+        (("email address", "e mail address", "email", "e mail"), "email", str(form_answers.get("email") or "")),
+        (("phone number", "mobile number", "phone", "mobile", "telephone", "contact number"), "phone", str(form_answers.get("phone") or "")),
+        (("linkedin url", "linkedin profile", "linkedin"), "linkedin_url", str(form_answers.get("linkedin_url") or "")),
+        (("github url", "github profile", "github", "git hub"), "github_url", str(form_answers.get("github_url") or "")),
+        (("portfolio url", "personal website", "portfolio", "website", "personal site", "blog", "other url"), "website_url", str(form_answers.get("website_url") or "")),
+        (("current company", "current employer", "most recent company"), "current_company", str(form_answers.get("current_company") or "")),
+        (("current title", "current role", "most recent title", "job title"), "current_title", str(form_answers.get("current_title") or "")),
+        (("years of experience", "total experience"), "years_of_experience", str(form_answers.get("years_of_experience") or "")),
+        (("pronouns",), "pronouns", str(form_answers.get("pronouns") or "")),
+        (("current location", "where are you based", "city", "location", "address"), "location", str(form_answers.get("location") or "")),
+        (("salary expectation", "expected salary", "expected pay", "rate expectation", "salary", "compensation"), "salary_expectation", str(form_answers.get("salary_expectation") or "")),
+        (("start date", "notice period", "when can you start", "availability"), "availability", str(form_answers.get("availability") or "")),
+        (("visa sponsorship", "require sponsorship", "require sponsor", "work authorization", "visa", "sponsorship"), "requires_visa_sponsorship", _bool_yes_no(form_answers.get("requires_visa_sponsorship", False))),
+        (("open to relocation", "relocate", "relocation"), "open_to_relocation", _bool_yes_no(form_answers.get("open_to_relocation", False))),
+        (("cover letter", "additional information", "note to hiring", "message to hiring"), "cover_letter", cover_letter),
         (("why this company", "why do you want to join", "why us", "why work at", "why interested in our"), "screening_qa.why_this_company", str(qa_dict.get("why_this_company") or "")),
         (("why this role", "why are you interested", "why are you a good fit", "why this position", "why apply", "great fit"), "screening_qa.why_this_role", str(qa_dict.get("why_this_role") or form_answers.get("why_this_role") or "")),
-        (("project", "proud of", "impact", "achievement", "accomplishment"), "screening_qa.relevant_project_impact", str(qa_dict.get("relevant_project_impact") or "")),
-        (("challenge", "difficult problem", "complex problem", "problem solving"), "screening_qa.technical_challenge", str(qa_dict.get("technical_challenge") or "")),
+        (("project you are proud", "proud of", "relevant project", "biggest impact", "achievement", "accomplishment"), "screening_qa.relevant_project_impact", str(qa_dict.get("relevant_project_impact") or "")),
+        (("technical challenge", "difficult problem", "complex problem", "problem solving"), "screening_qa.technical_challenge", str(qa_dict.get("technical_challenge") or "")),
         (("gap", "missing", "ramp up", "weakness"), "screening_qa.gap_mitigation", str(qa_dict.get("gap_mitigation") or "")),
     ]
 
     for needles, key, value in patterns:
-        if value and any(n in norm for n in needles):
+        if not value:
+            continue
+        if any(_phrase_matches(norm, n) for n in needles):
             return key, value
     return None, ""
 
@@ -206,7 +270,7 @@ async def download_resume_if_needed(
             dest.write_bytes(resp.content)
             return dest
     except Exception as exc:
-        logger.warning("Could not download resume from %s: %s", raw, exc)
+        logger.warning("Could not download resume from %s: %s", redact_error_text(raw), redact_error_text(str(exc)))
         return None
 
 
@@ -259,13 +323,16 @@ async def _ask_ollama_for_question(
             data = resp.json()
             return str((data.get("message") or {}).get("content") or "").strip()
     except Exception as exc:
-        logger.warning("On-the-fly Ollama QA failed for %r: %s", question[:60], exc)
+        logger.warning("On-the-fly Ollama QA failed for %r: %s", question[:60], redact_error_text(str(exc)))
         return ""
 
 
 async def _detect_page_blockers(page: Any) -> tuple[bool, bool]:
     """Detect CAPTCHA widgets or login walls without attempting bypass."""
-    content = (await page.content()).casefold()
+    try:
+        content = (await page.content()).casefold()
+    except Exception:
+        return False, False
     captcha_markers = ("recaptcha", "hcaptcha", "cf-turnstile", "turnstile", "i am human", "captcha")
     auth_markers = ("sign in to apply", "log in to apply", "create an account to apply")
     return (
@@ -298,26 +365,23 @@ async def fill_application_form(
     form_answers = dict(kit.get("form_answers") or {})
     cover_letter = str(kit.get("cover_letter") or "").strip()
 
-    # Prepare the page for the CAPTCHA cascade: apply Tier 3 stealth
-    # hardening *before* navigation so the first load is already cleaner.
     orchestrator = captcha_orchestrator or CaptchaOrchestrator()
     await prepare_page_with_stealth(page, orchestrator)
 
     try:
-        await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
         await page.wait_for_timeout(1200)
     except Exception as exc:
-        report.error = f"Navigation failed: {exc}"
+        report.error_code = FillErrorCode.NAVIGATION_FAILED.value
+        report.error = redact_error_text(f"Navigation failed: {exc}")
         return report
 
     captcha, auth_wall = await _detect_page_blockers(page)
     report.captcha_detected = captcha
     report.auth_wall_detected = auth_wall
+    if auth_wall:
+        report.error_code = FillErrorCode.AUTH_WALL.value
 
-    # Try to solve the CAPTCHA via the three-tier cascade. Tier 1 (native
-    # stealthhttp) is skipped here because we don't have the raw HTTP
-    # response; Tier 2 (universal-captcha-solver) and Tier 3 (stealth
-    # hardening + retry) are the relevant tiers for a live Playwright page.
     if captcha and orchestrator.config.enabled:
         cascade = await attempt_captcha_cascade(
             page, orchestrator, captcha_detected=True
@@ -327,14 +391,17 @@ async def fill_application_form(
         if cascade.solved:
             logger.info(
                 "CAPTCHA solved automatically via tier=%s (vendor=%s, solver=%s).",
-                cascade.tier_used, cascade.vendor, cascade.solver,
+                cascade.tier_used,
+                cascade.vendor,
+                cascade.solver,
             )
-            # Give the page a moment to settle after the solver interacts.
             await page.wait_for_timeout(1500)
         else:
+            report.error_code = FillErrorCode.CAPTCHA_UNSOLVED.value
             logger.warning(
                 "CAPTCHA remained unsolved after cascade (tiers=%s): %s",
-                cascade.tiers_attempted, cascade.error,
+                cascade.tiers_attempted,
+                redact_error_text(cascade.error),
             )
 
     # 1. Resume upload (first file input usually belongs to resume/CV)
@@ -343,11 +410,13 @@ async def fill_application_form(
             file_inputs = page.locator('input[type="file"]')
             count = await file_inputs.count()
             if count > 0:
-                await file_inputs.nth(0).set_input_files(str(resume_path))
+                await file_inputs.nth(0).set_input_files(
+                    str(resume_path), timeout=ACTION_TIMEOUT_MS
+                )
                 report.resume_uploaded = True
                 report.filled_fields.append("resume_file")
         except Exception as exc:
-            logger.debug("Resume upload failed on %s: %s", url, exc)
+            logger.debug("Resume upload failed on %s: %s", url, redact_error_text(str(exc)))
 
     # 2. Iterate visible text inputs & textareas and match by label/placeholder/name
     controls = page.locator(
@@ -358,9 +427,11 @@ async def fill_application_form(
     for i in range(count):
         el = controls.nth(i)
         try:
-            if not await el.is_visible():
+            if not await el.is_visible(timeout=ACTION_TIMEOUT_MS):
                 continue
-            existing_val = (await el.input_value() or "").strip()
+            if not await el.is_enabled(timeout=ACTION_TIMEOUT_MS):
+                continue
+            existing_val = (await el.input_value(timeout=ACTION_TIMEOUT_MS) or "").strip()
             if existing_val:
                 continue
             meta = await el.evaluate(
@@ -377,13 +448,17 @@ async def fill_application_form(
                     }
                     return {
                         tag: node.tagName.toLowerCase(),
+                        readonly: Boolean(node.readOnly),
                         label: (label || '').slice(0, 220),
                         aria: node.getAttribute('aria-label') || '',
                         placeholder: node.getAttribute('placeholder') || '',
                         name: node.getAttribute('name') || '',
                     };
-                }"""
+                }""",
+                timeout=ACTION_TIMEOUT_MS,
             )
+            if meta.get("readonly"):
+                continue
         except Exception:
             continue
 
@@ -396,14 +471,16 @@ async def fill_application_form(
         if key and value:
             if not dry_run:
                 try:
-                    await el.fill(value)
+                    await el.fill(value, timeout=ACTION_TIMEOUT_MS)
                 except Exception:
                     continue
             report.filled_fields.append(key)
             if key == "cover_letter":
                 report.cover_letter_filled = True
         elif meta.get("tag") == "textarea" and descriptor:
-            q_label = (meta.get("label") or meta.get("aria") or meta.get("placeholder") or descriptor).strip()
+            q_label = (
+                meta.get("label") or meta.get("aria") or meta.get("placeholder") or descriptor
+            ).strip()
             if ollama_url and not dry_run:
                 draft = await _ask_ollama_for_question(
                     ollama_url=ollama_url,
@@ -413,7 +490,7 @@ async def fill_application_form(
                 )
                 if draft:
                     try:
-                        await el.fill(draft)
+                        await el.fill(draft, timeout=ACTION_TIMEOUT_MS)
                         report.filled_fields.append(f"ollama_qa:{q_label[:40]}")
                         continue
                     except Exception:
@@ -422,15 +499,116 @@ async def fill_application_form(
 
     if screenshot_dir is not None:
         screenshot_dir.mkdir(parents=True, exist_ok=True)
-        slug = re.sub(r"[^a-z0-9]+", "-", (report.title or "job").casefold()).strip("-")[:40]
-        shot = screenshot_dir / f"before_submit_{slug}.png"
+        shot = screenshot_dir / make_screenshot_filename(report.job_id, report.title)
         try:
-            await page.screenshot(path=str(shot), full_page=True)
+            await page.screenshot(path=str(shot), full_page=True, timeout=SCREENSHOT_TIMEOUT_MS)
             report.screenshot_path = str(shot)
         except Exception as exc:
-            logger.debug("Could not take screenshot: %s", exc)
+            logger.debug("Could not take screenshot: %s", redact_error_text(str(exc)))
 
+    # Human-in-the-loop invariant: never click Submit here.
     return report
+
+
+def summarize_reports(reports: list[FillReport]) -> dict[str, Any]:
+    """Compute aggregate statistics across a browser_fill run."""
+    total = len(reports)
+    nav_errors = sum(1 for r in reports if r.error)
+    resumes = sum(1 for r in reports if r.resume_uploaded)
+    captchas = sum(1 for r in reports if r.captcha_detected)
+    captchas_solved = sum(1 for r in reports if r.captcha_detected and r.captcha_solved)
+    auth_walls = sum(1 for r in reports if r.auth_wall_detected)
+    avg_fields = (
+        round(sum(len(r.filled_fields) for r in reports) / total, 2) if total else 0.0
+    )
+    return {
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "total_jobs": total,
+        "jobs_with_errors": nav_errors,
+        "resumes_uploaded": resumes,
+        "captchas_detected": captchas,
+        "captchas_solved": captchas_solved,
+        "auth_walls_detected": auth_walls,
+        "avg_filled_fields": avg_fields,
+    }
+
+
+def render_reports_markdown(reports: list[FillReport]) -> str:
+    """Render a compact Markdown summary suitable for ``$GITHUB_STEP_SUMMARY``."""
+    stats = summarize_reports(reports)
+    lines = [
+        "## JobApply Browser Fill Summary",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Jobs processed | {stats['total_jobs']} |",
+        f"| Jobs with errors | {stats['jobs_with_errors']} |",
+        f"| Avg fields filled | {stats['avg_filled_fields']} |",
+        f"| Resumes uploaded | {stats['resumes_uploaded']} |",
+        f"| CAPTCHAs detected / solved | {stats['captchas_detected']} / {stats['captchas_solved']} |",
+        f"| Auth walls detected | {stats['auth_walls_detected']} |",
+        "",
+    ]
+    if reports:
+        lines.extend(
+            [
+                "| Job | ATS | Fields | Resume | CAPTCHA | Status |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+        for r in reports:
+            job_label = f"{r.title or r.job_id} @ {r.company}".replace("|", "/")
+            if r.captcha_detected:
+                cap_str = f"solved ({r.captcha_solver_tier})" if r.captcha_solved else "unsolved"
+            else:
+                cap_str = "none"
+            status = r.error_code if r.error_code != FillErrorCode.NONE.value else "ready_for_review"
+            if r.error:
+                status = f"{status}: {r.error[:60]}".replace("|", "/")
+            lines.append(
+                f"| {job_label} | `{r.ats}` | {len(r.filled_fields)} | "
+                f"{'yes' if r.resume_uploaded else 'no'} | {cap_str} | `{status}` |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_run_artifacts(
+    reports: list[FillReport],
+    output_dir: Path,
+    *,
+    step_summary_path: str | Path = "",
+) -> dict[str, str]:
+    """Write ``fill_reports.json``, ``fill_summary.md``, and append ``$GITHUB_STEP_SUMMARY``."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    written: dict[str, str] = {}
+
+    json_path = output_dir / "fill_reports.json"
+    payload = {
+        "summary": summarize_reports(reports),
+        "reports": [r.to_dict() for r in reports],
+    }
+    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    written["json"] = str(json_path)
+
+    md_content = render_reports_markdown(reports)
+    md_path = output_dir / "fill_summary.md"
+    md_path.write_text(md_content, encoding="utf-8")
+    written["markdown"] = str(md_path)
+
+    summary_target = str(step_summary_path or os.getenv("GITHUB_STEP_SUMMARY") or "").strip()
+    if summary_target:
+        try:
+            spath = Path(summary_target)
+            spath.parent.mkdir(parents=True, exist_ok=True)
+            with spath.open("a", encoding="utf-8") as fh:
+                fh.write(md_content)
+                fh.write("\n")
+            written["step_summary"] = str(spath)
+        except Exception as exc:
+            logger.warning("Could not write GITHUB_STEP_SUMMARY: %s", redact_error_text(str(exc)))
+
+    return written
 
 
 async def record_submission(
@@ -469,7 +647,7 @@ async def record_submission(
             finally:
                 await db.close()
         except Exception as exc:
-            logger.warning("Could not persist applied job to Neon: %s", exc)
+            logger.warning("Could not persist applied job to Neon: %s", redact_error_text(str(exc)))
     return persisted
 
 
@@ -487,11 +665,15 @@ async def run_browser_fill(
     interactive: bool = True,
     max_jobs: int = 5,
     database_url: str = "",
+    write_artifacts: bool = True,
 ) -> list[FillReport]:
     """Open eligible kits in Playwright, fill fields, and pause for human submit."""
+    cache_dir = screenshot_dir or kits_dir.parent / "browser_fill"
     kits = load_ready_kits(kits_dir, kit_file=kit_file)[: max(1, max_jobs)]
     if not kits:
         logger.info("No APPLY_READY kits found in %s.", kits_dir)
+        if write_artifacts:
+            write_run_artifacts([], cache_dir)
         return []
 
     try:
@@ -502,79 +684,100 @@ async def run_browser_fill(
             "`uv pip install playwright && playwright install chromium`"
         ) from exc
 
-    # One orchestrator per run: shares solver instances and lazy-loaded
-    # dependencies (Vosk model, playwright-stealth evasions) across jobs.
     captcha_orchestrator = CaptchaOrchestrator()
-
     reports: list[FillReport] = []
-    cache_dir = (screenshot_dir or kits_dir.parent / "browser_fill")
+
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=headless)
-        context = await browser.new_context()
-        page = await context.new_page()
+        try:
+            context = await browser.new_context()
+            context.set_default_timeout(ACTION_TIMEOUT_MS)
+            page = await context.new_page()
 
-        for idx, kit in enumerate(kits, start=1):
-            fa = kit.get("form_answers") or {}
-            local_resume = await download_resume_if_needed(
-                str(fa.get("resume_url") or ""),
-                cache_dir,
-                local_override=resume_file,
-            )
-            print(
-                f"\n[{idx}/{len(kits)}] Opening: {kit.get('title')} @ {kit.get('company')} "
-                f"({detect_ats(str(kit.get('application_url') or ''))})"
-            )
-            report = await fill_application_form(
-                page,
-                kit,
-                resume_path=local_resume,
-                screenshot_dir=cache_dir,
-                ollama_url=ollama_url,
-                ollama_model=ollama_model,
-                dry_run=dry_run,
-                captcha_orchestrator=captcha_orchestrator,
-            )
-            print(
-                f"  Filled: {len(report.filled_fields)} field(s) {report.filled_fields} | "
-                f"Resume uploaded: {report.resume_uploaded} | "
-                f"Cover letter: {report.cover_letter_filled}"
-            )
-            if report.captcha_detected:
-                if report.captcha_solved:
-                    print(
-                        f"  CAPTCHA solved automatically "
-                        f"(tier={report.captcha_solver_tier})."
+            for idx, kit in enumerate(kits, start=1):
+                url = str(kit.get("application_url") or kit.get("job_url") or "")
+                try:
+                    fa = kit.get("form_answers") or {}
+                    local_resume = await download_resume_if_needed(
+                        str(fa.get("resume_url") or ""),
+                        cache_dir,
+                        local_override=resume_file,
                     )
-                else:
                     print(
-                        "  WARNING: CAPTCHA detected and could not be solved — "
-                        "please solve it manually in the browser."
+                        f"\n[{idx}/{len(kits)}] Opening: {kit.get('title')} @ {kit.get('company')} "
+                        f"({detect_ats(url)})"
                     )
-            if report.auth_wall_detected:
-                print("  WARNING: Sign-in/account wall detected — please log in manually in the browser.")
-            if report.unfilled_questions:
-                print("  Unfilled custom questions to review:")
-                for q in report.unfilled_questions:
-                    print(f"    - {q}")
-            if report.screenshot_path:
-                print(f"  Screenshot saved: {report.screenshot_path}")
-
-            if interactive and not headless and not dry_run and not report.error:
-                answer = input(
-                    "  Review the form & click Submit manually. "
-                    "Did you submit and want to record it as APPLIED? [y/N]: "
-                ).strip().casefold()
-                if answer in ("y", "yes"):
-                    report.submitted_confirmed = True
-                    report.database_persisted = await record_submission(
+                    report = await fill_application_form(
+                        page,
                         kit,
-                        tracker_path=tracker_path,
-                        database_url=database_url,
+                        resume_path=local_resume,
+                        screenshot_dir=cache_dir,
+                        ollama_url=ollama_url,
+                        ollama_model=ollama_model,
+                        dry_run=dry_run,
+                        captcha_orchestrator=captcha_orchestrator,
                     )
-                    print(
-                        f"  Recorded APPLIED (local tracker=True, neon={report.database_persisted})."
+                except Exception as exc:
+                    logger.warning(
+                        "Job %s failed unexpectedly: %s",
+                        kit.get("job_id"),
+                        redact_error_text(str(exc)),
                     )
-            reports.append(report)
+                    report = FillReport(
+                        job_id=str(kit.get("job_id") or ""),
+                        title=str(kit.get("title") or ""),
+                        company=str(kit.get("company") or ""),
+                        application_url=url,
+                        ats=detect_ats(url),
+                        error_code=FillErrorCode.UNEXPECTED_ERROR.value,
+                        error=redact_error_text(f"Unhandled error: {exc}"),
+                    )
 
-        await browser.close()
+                print(
+                    f"  Filled: {len(report.filled_fields)} field(s) {report.filled_fields} | "
+                    f"Resume uploaded: {report.resume_uploaded} | "
+                    f"Cover letter: {report.cover_letter_filled}"
+                )
+                if report.captcha_detected:
+                    if report.captcha_solved:
+                        print(
+                            f"  CAPTCHA solved automatically "
+                            f"(tier={report.captcha_solver_tier})."
+                        )
+                    else:
+                        print(
+                            "  WARNING: CAPTCHA detected and could not be solved — "
+                            "please solve it manually in the browser."
+                        )
+                if report.auth_wall_detected:
+                    print("  WARNING: Sign-in/account wall detected — please log in manually in the browser.")
+                if report.unfilled_questions:
+                    print("  Unfilled custom questions to review:")
+                    for q in report.unfilled_questions:
+                        print(f"    - {q}")
+                if report.screenshot_path:
+                    print(f"  Screenshot saved: {report.screenshot_path}")
+
+                # Human-in-the-loop submit gate: never prompt in headless/CI mode.
+                if interactive and not headless and not dry_run and not report.error:
+                    answer = input(
+                        "  Review the form & click Submit manually. "
+                        "Did you submit and want to record it as APPLIED? [y/N]: "
+                    ).strip().casefold()
+                    if answer in ("y", "yes"):
+                        report.submitted_confirmed = True
+                        report.database_persisted = await record_submission(
+                            kit,
+                            tracker_path=tracker_path,
+                            database_url=database_url,
+                        )
+                        print(
+                            f"  Recorded APPLIED (local tracker=True, neon={report.database_persisted})."
+                        )
+                reports.append(report)
+        finally:
+            await browser.close()
+
+    if write_artifacts:
+        write_run_artifacts(reports, cache_dir)
     return reports
