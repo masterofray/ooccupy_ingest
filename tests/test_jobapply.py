@@ -437,7 +437,7 @@ def test_planner_excludes_no_title_match(config_factory) -> None:
         "apply_url": "https://example.com/jobs/1", "score": 90,
     }])
     plan = plan_applications(
-        digest, config_factory(target_titles=("Senior Data Scientist",)),
+        digest, config_factory(target_titles=("Senior Data Scientist",), minimum_score=80),
     )
     assert plan.exclusions[EXCLUSION_NO_TITLE_MATCH] == 1
 
