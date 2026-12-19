@@ -129,7 +129,7 @@ PDF_CONTENT_TYPES: tuple[str, ...] = _ini_csv(
 DEFAULT_DIGEST_TIMEOUT_SEC = _ini_float(_PARSER, "jobapply", "digest_timeout_sec", 20.0)
 BLOCKED_DOMAINS: tuple[str, ...] = _ini_csv(_PARSER, "jobapply", "blocked_domains", "linkedin.com")
 KNOWN_SUBCOMMANDS: tuple[str, ...] = _ini_csv(
-    _PARSER, "jobapply", "known_subcommands", "plan, stats, mark, agent"
+    _PARSER, "jobapply", "known_subcommands", "plan, stats, mark, agent, fill"
 )
 SLUG_MAX_LENGTH  = _ini_int(_PARSER, "jobapply", "slug_max_length", 60)
 ERROR_MAX_LEN    = _ini_int(_PARSER, "jobapply", "error_max_len", 300)
@@ -239,6 +239,24 @@ DEFAULT_SMTP_HOST               = _ini_str(_PARSER, "ollama_agent", "smtp_host",
 DEFAULT_SMTP_PORT               = _ini_int(_PARSER, "ollama_agent", "smtp_port", 587)
 DEFAULT_SMTP_USE_TLS            = _ini_bool(_PARSER, "ollama_agent", "smtp_use_tls", True)
 
+# ---------------------------------------------------------------------------
+# CAPTCHA solver defaults ([captcha])
+# ---------------------------------------------------------------------------
+CAPTCHA_ENABLED = _ini_bool(_PARSER, "captcha", "enabled", True)
+CAPTCHA_MODE = _ini_str(_PARSER, "captcha", "mode", "auto").casefold()
+CAPTCHA_VOSK_MODEL_PATH = _ini_str(
+    _PARSER, "captcha", "vosk_model_path",
+    "/path/to/vosk-model-small-en-us-0.15",
+)
+CAPTCHA_NATIVE_MAX_RETRIES = _ini_int(_PARSER, "captcha", "native_max_retries", 3)
+CAPTCHA_BROWSER_SOLVER_TIMEOUT_SEC = _ini_float(
+    _PARSER, "captcha", "browser_solver_timeout_sec", 90.0
+)
+CAPTCHA_STEALTH_ENABLED = _ini_bool(_PARSER, "captcha", "stealth_enabled", True)
+CAPTCHA_STEALTH_EVASIONS = _ini_str(_PARSER, "captcha", "stealth_evasions", "all")
+CAPTCHA_MANUAL_FALLBACK_PROMPT = _ini_bool(
+    _PARSER, "captcha", "manual_fallback_prompt", True
+)
 
 # ---------------------------------------------------------------------------
 # Typed configuration dataclasses
