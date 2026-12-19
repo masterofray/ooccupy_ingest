@@ -38,7 +38,7 @@ CONFIG_INI_PATH = LOC_DIR / "configuration.ini"
 
 
 def _load_parser(path: Path = CONFIG_INI_PATH) -> configparser.ConfigParser:
-    parser = configparser.ConfigParser(interpolation=None)
+    parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",))
     if path.is_file():
         parser.read(path, encoding="utf-8")
     return parser
