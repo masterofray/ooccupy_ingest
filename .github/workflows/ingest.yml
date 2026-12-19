@@ -488,6 +488,7 @@ jobs:
         shell: bash
         env:
           JOBAPPLY_CV_URL:      ${{ secrets.JOBAPPLY_CV_URL }}
+          DATABASE_URL:         ${{ secrets.DATABASE_URL || secrets.NEON_DATABASE_URL }}
           OLLAMA_BASE_URL:      ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
           OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
           OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
