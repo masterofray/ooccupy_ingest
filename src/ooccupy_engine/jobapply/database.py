@@ -294,3 +294,176 @@ class Database:
         except Exception as exc:
             logger.warning("Could not persist applied_job for %r: %s", job_url, exc)
             return False
+
+    async def upsert_saved_job(
+        self,
+        *,
+        job_id: str,
+        title: str,
+        company: str,
+        job_url: str,
+        apply_url: str | None = None,
+        source: str | None = None,
+        notes: str | None = None,
+        job_snapshot: dict[str, Any] | None = None,
+    ) -> bool:
+        """Upsert an APPLY_READY or NEEDS_REVIEW candidate into saved_jobs for dashboard review."""
+        if not job_url or not job_url.strip():
+            return False
+        effective_id = (job_id or hashlib.sha256(job_url.encode("utf-8")).hexdigest()[:32])[:32]
+        try:
+            await self._pool.execute(
+                """
+                INSERT INTO saved_jobs
+                  (job_id, title, company, job_url, apply_url, source, notes, job_snapshot, saved_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8::JSONB, NOW(), NOW())
+                ON CONFLICT (job_url) DO UPDATE SET
+                  title        = EXCLUDED.title,
+                  company      = EXCLUDED.company,
+                  apply_url    = COALESCE(EXCLUDED.apply_url, saved_jobs.apply_url),
+                  source       = COALESCE(EXCLUDED.source, saved_jobs.source),
+                  notes        = COALESCE(EXCLUDED.notes, saved_jobs.notes),
+                  job_snapshot = CASE
+                    WHEN EXCLUDED.job_snapshot <> '{}'::JSONB
+                    THEN EXCLUDED.job_snapshot
+                    ELSE saved_jobs.job_snapshot END,
+                  updated_at   = NOW()
+                """,
+                effective_id,
+                title or "Untitled role",
+                company or "Unknown company",
+                job_url.strip(),
+                apply_url,
+                source or None,
+                notes,
+                json.dumps(job_snapshot or {}),
+            )
+            return True
+        except Exception as exc:
+            logger.warning("Could not upsert saved_job for %r: %s", job_url, exc)
+            return False
+
+    async def save_agentic_run_and_decisions(
+        self,
+        summary: dict[str, Any],
+        decisions: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        """Persist full agentic run summary, decisions, saved_jobs, and cover letters."""
+        stats = {"run_saved": 0, "decisions_saved": 0, "saved_jobs_upserted": 0, "cover_letters_saved": 0}
+        run_id = None
+        try:
+            row = await self._pool.fetchrow(
+                """
+                INSERT INTO agentic_runs
+                  (status, active_endpoint, active_model, reviewed_count,
+                   apply_ready_count, needs_review_count, skip_count, failed_count, metadata)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::JSONB)
+                RETURNING run_id
+                """,
+                str(summary.get("status") or "completed"),
+                summary.get("active_endpoint") or None,
+                summary.get("active_model") or None,
+                int(summary.get("reviewed") or len(decisions)),
+                int(summary.get("apply_ready") or 0),
+                int(summary.get("needs_review") or 0),
+                int(summary.get("skip") or 0),
+                int(summary.get("failed_jobs") or 0),
+                json.dumps({"artifacts": summary.get("artifacts") or {}}),
+            )
+            run_id = row["run_id"] if row else None
+            stats["run_saved"] = 1 if run_id else 0
+        except Exception as exc:
+            logger.warning("Could not insert agentic_runs (run migration 007 first?): %s", exc)
+
+        for d in decisions:
+            job_url = str(d.get("job_url") or "").strip()
+            if not job_url:
+                continue
+            decision_label = str(d.get("decision") or "SKIP").upper()
+            if decision_label not in ("APPLY_READY", "NEEDS_REVIEW", "SKIP"):
+                decision_label = "NEEDS_REVIEW"
+            fit_score = max(0, min(100, int(d.get("fit_score") or 0)))
+            confidence = max(0.0, min(1.0, float(d.get("confidence") or 0.0)))
+            title = str(d.get("title") or "Untitled role")
+            company = str(d.get("company") or "Unknown company")
+            job_id = str(d.get("job_id") or "")
+            apply_url = d.get("application_url") or d.get("apply_url") or job_url
+            source = str(d.get("source") or "unknown")
+            model = str(summary.get("active_model") or d.get("model") or "")
+            cover_letter = str(d.get("cover_letter") or "").strip()
+            reasoning = str(d.get("reasoning") or "")
+
+            if run_id is not None:
+                try:
+                    await self._pool.execute(
+                        """
+                        INSERT INTO agentic_decisions
+                          (run_id, job_id, title, company, job_url, apply_url, source,
+                           decision, fit_score, confidence, matched_role, location_ok, visa_ok,
+                           strengths, gaps, blocker_reasons, reasoning, model, cover_letter, form_answers)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7,
+                                $8, $9, $10, $11, $12, $13,
+                                $14::JSONB, $15::JSONB, $16::JSONB, $17, $18, $19, $20::JSONB)
+                        """,
+                        run_id,
+                        job_id[:32] or None,
+                        title,
+                        company,
+                        job_url,
+                        apply_url,
+                        source,
+                        decision_label,
+                        fit_score,
+                        confidence,
+                        str(d.get("matched_role") or ""),
+                        bool(d.get("location_ok", True)),
+                        bool(d.get("visa_ok", True)),
+                        json.dumps(d.get("strengths") or []),
+                        json.dumps(d.get("gaps") or []),
+                        json.dumps(d.get("blocker_reasons") or []),
+                        reasoning,
+                        model or None,
+                        cover_letter,
+                        json.dumps(d.get("form_answers") or {}),
+                    )
+                    stats["decisions_saved"] += 1
+                except Exception as exc:
+                    logger.warning("Could not insert agentic_decision for %r: %s", job_url, exc)
+
+            if decision_label in ("APPLY_READY", "NEEDS_REVIEW"):
+                note = f"[agentic:{decision_label}] fit={fit_score} conf={confidence:.2f} | {reasoning[:240]}"
+                ok = await self.upsert_saved_job(
+                    job_id=job_id,
+                    title=title,
+                    company=company,
+                    job_url=job_url,
+                    apply_url=apply_url,
+                    source=source,
+                    notes=note,
+                    job_snapshot={
+                        "decision": decision_label,
+                        "fit_score": fit_score,
+                        "confidence": confidence,
+                        "matched_role": d.get("matched_role") or "",
+                        "strengths": d.get("strengths") or [],
+                        "gaps": d.get("gaps") or [],
+                        "model": model,
+                    },
+                )
+                if ok:
+                    stats["saved_jobs_upserted"] += 1
+
+            if cover_letter:
+                saved_cl = await self.save_cover_letter(
+                    job_id=job_id,
+                    job_url=job_url,
+                    job_title=title,
+                    company=company,
+                    content=cover_letter,
+                    provider="ollama",
+                    model=model or "ollama",
+                )
+                if saved_cl:
+                    stats["cover_letters_saved"] += 1
+
+        return stats
