@@ -185,11 +185,10 @@ class _StubHardener:
     def is_available(self) -> bool:
         return self._available
 
-    async def harden(self, page: Any) -> bool:
+    async def harden(self, page: Any, *, force: bool = False) -> bool:
         self.calls += 1
         page.hardened = True
         return True
-
 
 # ===== CaptchaConfig =====
 
