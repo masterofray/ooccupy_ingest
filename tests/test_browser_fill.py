@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for screening Q&A fields and browser_fill ATS helpers."""
+"""Unit tests for screening Q&A fields, error handling, artifacts, and browser_fill helpers."""
 
 from __future__ import annotations
 
@@ -7,9 +7,16 @@ import json
 from pathlib import Path
 
 from ooccupy_engine.jobapply.browser_fill import (
+    FillErrorCode,
+    FillReport,
     detect_ats,
     load_ready_kits,
+    make_screenshot_filename,
     match_field_value,
+    redact_error_text,
+    render_reports_markdown,
+    summarize_reports,
+    write_run_artifacts,
 )
 
 
@@ -26,8 +33,12 @@ def test_match_field_value_standard_and_screening() -> None:
         "first_name": "Aryanto",
         "last_name": "Dandan",
         "full_name": "Aryanto Dandan",
+        "preferred_name": "Ary",
         "email": "aryanto.dandan@gmail.com",
         "linkedin_url": "https://linkedin.com/in/aryanto",
+        "current_company": "Acme Corp",
+        "current_title": "ML Engineer",
+        "location": "Jakarta, Indonesia",
         "requires_visa_sponsorship": True,
         "screening_qa": {
             "why_this_company": "I admire Acme's applied ML focus.",
@@ -35,8 +46,11 @@ def test_match_field_value_standard_and_screening() -> None:
         },
     }
     assert match_field_value("First Name *", fa) == ("first_name", "Aryanto")
+    assert match_field_value("Preferred Name", fa) == ("preferred_name", "Ary")
     assert match_field_value("Email address", fa) == ("email", "aryanto.dandan@gmail.com")
     assert match_field_value("LinkedIn Profile", fa) == ("linkedin_url", "https://linkedin.com/in/aryanto")
+    assert match_field_value("Current Company", fa) == ("current_company", "Acme Corp")
+    assert match_field_value("Current Title", fa) == ("current_title", "ML Engineer")
     assert match_field_value("Will you now or in the future require visa sponsorship?", fa) == (
         "requires_visa_sponsorship",
         "Yes",
@@ -55,7 +69,20 @@ def test_match_field_value_standard_and_screening() -> None:
     )
 
 
-def test_load_ready_kits_filters_apply_ready(tmp_path: Path) -> None:
+def test_match_field_value_word_boundary_prevents_false_positives() -> None:
+    fa = {
+        "email": "aryanto@example.com",
+        "location": "Jakarta",
+        "screening_qa": {
+            "relevant_project_impact": "Built pipelines.",
+        },
+    }
+    assert match_field_value("Female", fa) == (None, "")
+    assert match_field_value("Email Address", fa) == ("email", "aryanto@example.com")
+    assert match_field_value("Project Manager Title", fa) == (None, "")
+
+
+def test_load_ready_kits_filters_apply_ready_and_skips_bad_json(tmp_path: Path) -> None:
     (tmp_path / "001-ready.json").write_text(
         json.dumps(
             {
@@ -78,6 +105,76 @@ def test_load_ready_kits_filters_apply_ready(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
+    (tmp_path / "003-broken.json").write_text("{not-json", encoding="utf-8")
+
     kits = load_ready_kits(tmp_path)
     assert len(kits) == 1
     assert kits[0]["job_id"] == "a1"
+
+
+def test_redact_error_text_masks_credentials_and_truncates() -> None:
+    raw = "Failed via http://alice:supersecret@proxy.example.com:8080/path"
+    redacted = redact_error_text(raw)
+    assert "supersecret" not in redacted
+    assert "http://***:***@proxy.example.com:8080/path" in redacted
+
+    long_err = "x" * 500
+    clamped = redact_error_text(long_err, max_len=50)
+    assert len(clamped) == 50
+    assert clamped.endswith("...")
+
+
+def test_make_screenshot_filename_includes_job_id() -> None:
+    assert make_screenshot_filename("job-42", "Senior ML Engineer!") == (
+        "before_submit_job-42_senior-ml-engineer.png"
+    )
+    assert make_screenshot_filename("", "Senior ML Engineer!") == (
+        "before_submit_senior-ml-engineer.png"
+    )
+
+
+def test_write_run_artifacts_outputs_json_md_and_step_summary(tmp_path: Path) -> None:
+    reports = [
+        FillReport(
+            job_id="a1",
+            title="Senior Data Scientist",
+            company="Acme",
+            application_url="https://boards.greenhouse.io/acme/jobs/1",
+            ats="greenhouse",
+            filled_fields=["first_name", "email", "resume_file"],
+            resume_uploaded=True,
+        ),
+        FillReport(
+            job_id="a2",
+            title="ML Engineer",
+            company="Beta",
+            application_url="https://jobs.lever.co/beta/2",
+            ats="lever",
+            captcha_detected=True,
+            captcha_solved=False,
+            error_code=FillErrorCode.CAPTCHA_UNSOLVED.value,
+        ),
+    ]
+    out_dir = tmp_path / "artifacts"
+    summary_file = tmp_path / "github_step_summary.md"
+
+    stats = summarize_reports(reports)
+    assert stats["total_jobs"] == 2
+    assert stats["resumes_uploaded"] == 1
+    assert stats["captchas_detected"] == 1
+    assert stats["captchas_solved"] == 0
+
+    written = write_run_artifacts(reports, out_dir, step_summary_path=summary_file)
+    assert Path(written["json"]).is_file()
+    assert Path(written["markdown"]).is_file()
+    assert summary_file.is_file()
+
+    payload = json.loads(Path(written["json"]).read_text(encoding="utf-8"))
+    assert payload["summary"]["total_jobs"] == 2
+    assert len(payload["reports"]) == 2
+
+    md = render_reports_markdown(reports)
+    assert "JobApply Browser Fill Summary" in md
+    assert "Senior Data Scientist @ Acme" in md
+    assert "captcha_unsolved" in md
+    assert md in summary_file.read_text(encoding="utf-8")
