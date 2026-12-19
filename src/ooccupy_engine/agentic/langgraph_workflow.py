@@ -215,6 +215,7 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
         location_ok = bool(parsed.get("location_ok", True))
         visa_ok = bool(parsed.get("visa_ok", True))
 
+        review_floor = max(35, app_cfg.minimum_score - 20)
         if (
             should_apply
             and location_ok
@@ -223,6 +224,8 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
         ):
             decision = "APPLY_READY"
         elif fit_score >= app_cfg.minimum_score:
+            decision = "NEEDS_REVIEW"
+        elif title_match and fit_score >= review_floor:
             decision = "NEEDS_REVIEW"
         else:
             decision = "SKIP"
