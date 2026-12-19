@@ -280,8 +280,20 @@ Rules:
         description = _extract_description(item, job)[:4000]
         location = _string_field(job, item, "location")
 
-        # Step 1: deterministic blocker filter
+        # Step 1: deterministic blocker & target-title filter (saves Ollama GPU time)
         blockers = self.check_blockers(item, job, known_ids=known_ids)
+        pre_title_match = match_target_title(title, self.app_config.target_titles)
+        if not blockers and self.app_config.target_titles and not pre_title_match:
+            # Allow roles that mention core ML/AI/Data terms even if wording differs slightly
+            title_lc = title.casefold()
+            core_hints = (
+                "data scientist", "data science", "machine learning", "mlops",
+                "ai engineer", "llm", "genai", "generative ai", "agentic",
+                "data engineer", "analytics engineer", "applied scientist",
+                "research scientist", "data pipeline",
+            )
+            if not any(h in title_lc for h in core_hints):
+                blockers = ("no_target_title_match",)
         if blockers:
             logger.debug("Agent skipped '%s' due to blockers: %s", title, blockers)
             return AgentDecision(
@@ -376,6 +388,7 @@ Rules:
         reasoning = str(parsed.get("reasoning") or "").strip()
         model_used = getattr(self.ollama, "active_model", self.agent_config.model)
 
+        review_floor = max(35, self.app_config.minimum_score - 20)
         if (
             should_apply
             and location_ok
@@ -384,6 +397,8 @@ Rules:
         ):
             decision = "APPLY_READY"
         elif fit_score >= self.app_config.minimum_score:
+            decision = "NEEDS_REVIEW"
+        elif (pre_title_match or title_match) and fit_score >= review_floor:
             decision = "NEEDS_REVIEW"
         else:
             decision = "SKIP"
