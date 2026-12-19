@@ -24,6 +24,8 @@ anchor_skill: "Machine Learning"
 # at least one entry here. This covers every identity the CV claims.
 target_titles:
   # Data Science track
+  - "Data Scientist"
+  - "Applied Data Scientist"
   - "Senior Data Scientist"
   - "Lead Data Scientist"
   - "Principal Data Scientist"
