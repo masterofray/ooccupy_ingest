@@ -297,6 +297,32 @@ async def _command_agent_async(args: argparse.Namespace) -> int:
         tracker=tracker,
         generate_cover_letters=not args.no_covers,
     )
+
+    # Auto-sync APPLY_READY / NEEDS_REVIEW & full decision telemetry to Neon PostgreSQL
+    db_url = os.getenv("DATABASE_URL", "").strip() or os.getenv("NEON_DATABASE_URL", "").strip()
+    if db_url.startswith(("postgresql://", "postgres://")):
+        decisions_path = Path((summary.get("artifacts") or {}).get("decisions_json") or "")
+        decisions: list[dict[str, Any]] = []
+        if decisions_path.is_file():
+            try:
+                loaded = json.loads(decisions_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    decisions = loaded
+                elif isinstance(loaded, dict) and isinstance(loaded.get("decisions"), list):
+                    decisions = loaded["decisions"]
+            except Exception as exc:
+                logger.warning("Could not parse %s for DB sync: %s", decisions_path, exc)
+        db = None
+        try:
+            db = await Database.connect(db_url)
+            summary["db_sync"] = await db.save_agentic_run_and_decisions(summary, decisions)
+            logger.info("Agentic DB sync completed: %s", summary["db_sync"])
+        except Exception as exc:
+            logger.warning("Agentic DB sync skipped: %s", _sanitize_error_message(exc, DB_ERROR_MAX_LEN))
+        finally:
+            if db is not None:
+                await db.close()
+
     print(json.dumps(summary, ensure_ascii=False))
     return 0
 
