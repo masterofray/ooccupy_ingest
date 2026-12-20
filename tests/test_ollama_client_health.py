@@ -1,12 +1,21 @@
+#!/usr/bin/env python3
 from __future__ import annotations
 
-from dataclasses import replace
+__author__     = "Aryanto"
+__copyright__  = "Copyright 2026, Masterofray/OOccupy"
+__credits__    = ["aryanto"]
+__license__    = "GNU_Public"
+__version__    = "1.1.0"
+__maintainer__ = "Aryanto"
+__email__      = "aryanto.dandan@gmail.com"
+__status__     = "Development"
+__created__    = "2026-12-20"
+__modified__   = "2026-12-19"
 
 import pytest
-
+from dataclasses import replace
 from ooccupy_engine.agentic.ollama_client import OllamaClient
 from ooccupy_engine.configs.jobapplyconf import load_ollama_agent_config
-
 
 @pytest.mark.asyncio
 async def test_health_check_requires_configured_model_to_be_installed(monkeypatch: pytest.MonkeyPatch) -> None:
