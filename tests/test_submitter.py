@@ -11,7 +11,9 @@ from urllib.parse import urlsplit
 import pytest
 
 from ooccupy_engine.configs.jobapplyconf import JobApplySubmitConfig
-from ooccupy_engine.jobapply.submitter import SubmissionOutcome, run_submitter
+from ooccupy_engine.jobapply.submitter import (
+    SubmissionOutcome, SubmissionReport, _telegram_human_reason, run_submitter,
+)
 from ooccupy_engine.jobapply.tracking import ApplicationTracker
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ats"
@@ -308,3 +310,72 @@ async def test_per_run_cap_stops_after_configured_number(tmp_path: Path) -> None
     ]
     assert "fixture_submit_clicked" in events
     assert len(database.applied) == 1
+
+
+@pytest.mark.asyncio
+async def test_submitter_sends_one_batched_telegram_alert_for_needs_human(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ooccupy_engine.jobapply.notify_telegram import TelegramNotifier
+
+    calls: list[list[dict[str, Any]]] = []
+
+    async def capture_batch(self: TelegramNotifier, packets: list[dict[str, Any]]) -> bool:
+        calls.append([dict(packet) for packet in packets])
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_needs_human_batch", capture_batch)
+    kit = _kit(
+        "greenhouse",
+        cover_letter="A concise candidate cover letter.",
+        cover_letter_file="artifacts/jobapply/agent_kits/001-role.txt",
+        brief_file="artifacts/jobapply/agent_kits/001-role.md",
+    )
+    reports, _, _, events, _ = await _run(
+        tmp_path,
+        kit,
+        fixture_name="captcha.html",
+        database=FakeDatabase(),
+        cli_submit=True,
+        env_submit=True,
+    )
+
+    assert reports[0].outcome == SubmissionOutcome.NEEDS_HUMAN.value
+    assert "fixture_submit_clicked" not in events
+    assert len(calls) == 1
+    assert len(calls[0]) == 1
+    packet = calls[0][0]
+    assert packet["job_id"] == "job-1"
+    assert packet["reason"] == "CAPTCHA detected; manual verification required"
+    assert packet["match_score"] == 95
+    assert packet["confidence"] == 0.97
+    assert packet["cover_letter"] == "A concise candidate cover letter."
+    assert packet["cover_letter_file"].endswith("001-role.txt")
+    assert packet["brief_file"].endswith("001-role.md")
+
+
+@pytest.mark.parametrize(
+    ("fill_report", "fallback", "expected"),
+    [
+        (
+            {"sensitive_questions": ["Will you now or in the future require visa sponsorship?"]},
+            "sensitive_question_requires_preapproved_profile_answer",
+            "sensitive question requires a human answer: Will you now or in the future require visa sponsorship?",
+        ),
+        (
+            {"unfilled_questions": ["What is your earliest possible start date?"]},
+            "unresolved_required_fields",
+            "unanswered question: What is your earliest possible start date?",
+        ),
+        ({"auth_wall_detected": True}, "login_wall_detected", "login wall detected; sign-in requires human action"),
+    ],
+)
+def test_telegram_human_reason_includes_specific_blocker(
+    fill_report: dict[str, Any], fallback: str, expected: str,
+) -> None:
+    report = SubmissionReport(
+        job_id="job-1", title="Engineer", company="Example",
+        application_url="https://boards.greenhouse.io/example/jobs/1",
+        ats="greenhouse", reason=fallback, fill_report=fill_report,
+    )
+    assert _telegram_human_reason(report) == expected
