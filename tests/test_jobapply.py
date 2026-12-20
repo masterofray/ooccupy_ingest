@@ -917,137 +917,23 @@ def test_fill_report_to_dict_includes_captcha_fields() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fill_captcha_solved_records_report(monkeypatch) -> None:
-    """Detected CAPTCHA + cascade success populates report fields and ordering."""
+async def test_fill_captcha_stops_for_human_without_solver(monkeypatch) -> None:
+    """CAPTCHA is detect-only: no stealth/cascade hook is called and no form work starts."""
     from ooccupy_engine.jobapply import browser_fill
 
-    async def fake_prepare(page, orch):
-        page.events.append(("prepare_stealth", None))
-        return True
-
-    async def fake_cascade(page, orch, *, captcha_detected, http_response=None):
-        page.events.append(("cascade", captcha_detected))
-        return _FakeCascadeReport(
-            detected=True, solved=True, tier_used="browser",
-            token="tok", vendor="recaptcha",
-            solver="universal-captcha-solver",
-        )
-
-    monkeypatch.setattr(browser_fill, "prepare_page_with_stealth", fake_prepare)
-    monkeypatch.setattr(browser_fill, "attempt_captcha_cascade", fake_cascade)
-
-    page = _FakePage(content="<html>g-recaptcha here</html>")
+    page = _FakePage(content="<html>g-recaptcha widget</html>")
     kit = {
         "job_id": "j1", "title": "Senior DS", "company": "Acme",
         "application_url": "https://example.com/jobs/1/apply",
     }
-    report = await browser_fill.fill_application_form(
-        page, kit, captcha_orchestrator=_StubOrchestrator(enabled=True),
-    )
-
-    assert report.captcha_detected is True
-    assert report.captcha_solved is True
-    assert report.captcha_solver_tier == "browser"
-
-    event_names = [e[0] for e in page.events]
-    assert "prepare_stealth" in event_names
-    assert "goto" in event_names
-    assert "cascade" in event_names
-    # Hardening must happen *before* navigation
-    assert event_names.index("prepare_stealth") < event_names.index("goto")
-    # Cascade must happen *after* goto
-    assert event_names.index("goto") < event_names.index("cascade")
-
-
-@pytest.mark.asyncio
-async def test_fill_captcha_not_detected_skips_cascade(monkeypatch) -> None:
-    """No CAPTCHA markers => cascade is never invoked."""
-    from ooccupy_engine.jobapply import browser_fill
-
-    cascade_called: list[dict[str, Any]] = []
-
-    async def fake_prepare(page, orch):
-        return True
-
-    async def fake_cascade(page, orch, **kwargs):
-        cascade_called.append(kwargs)
-        return _FakeCascadeReport()
-
-    monkeypatch.setattr(browser_fill, "prepare_page_with_stealth", fake_prepare)
-    monkeypatch.setattr(browser_fill, "attempt_captcha_cascade", fake_cascade)
-
-    page = _FakePage(content="<html>normal application form</html>")
-    kit = {
-        "job_id": "j1", "title": "T", "company": "C",
-        "application_url": "https://example.com/jobs/1/apply",
-    }
-    report = await browser_fill.fill_application_form(
-        page, kit, captcha_orchestrator=_StubOrchestrator(enabled=True),
-    )
-
-    assert report.captcha_detected is False
-    assert report.captcha_solved is False
-    assert cascade_called == []
-
-
-@pytest.mark.asyncio
-async def test_fill_captcha_unsolved_records_detection(monkeypatch) -> None:
-    """Detected-but-unsolved leaves ``captcha_solved=False``."""
-    from ooccupy_engine.jobapply import browser_fill
-
-    async def fake_prepare(page, orch):
-        return True
-
-    async def fake_cascade(page, orch, **kwargs):
-        return _FakeCascadeReport(
-            detected=True, solved=False, error="all tiers failed",
-        )
-
-    monkeypatch.setattr(browser_fill, "prepare_page_with_stealth", fake_prepare)
-    monkeypatch.setattr(browser_fill, "attempt_captcha_cascade", fake_cascade)
-
-    page = _FakePage(content="<html>h-captcha widget</html>")
-    kit = {
-        "job_id": "j1", "title": "T", "company": "C",
-        "application_url": "https://example.com/jobs/1/apply",
-    }
-    report = await browser_fill.fill_application_form(
-        page, kit, captcha_orchestrator=_StubOrchestrator(enabled=True),
-    )
+    report = await browser_fill.fill_application_form(page, kit)
 
     assert report.captcha_detected is True
     assert report.captcha_solved is False
-
-
-@pytest.mark.asyncio
-async def test_fill_captcha_disabled_orchestrator(monkeypatch) -> None:
-    """When orchestrator is disabled, cascade is skipped even with markers."""
-    from ooccupy_engine.jobapply import browser_fill
-
-    cascade_called: list[dict[str, Any]] = []
-
-    async def fake_prepare(page, orch):
-        return False
-
-    async def fake_cascade(page, orch, **kwargs):
-        cascade_called.append(kwargs)
-        return _FakeCascadeReport()
-
-    monkeypatch.setattr(browser_fill, "prepare_page_with_stealth", fake_prepare)
-    monkeypatch.setattr(browser_fill, "attempt_captcha_cascade", fake_cascade)
-
-    page = _FakePage(content="<html>recaptcha</html>")
-    kit = {
-        "job_id": "j1", "title": "T", "company": "C",
-        "application_url": "https://example.com/jobs/1/apply",
-    }
-    report = await browser_fill.fill_application_form(
-        page, kit, captcha_orchestrator=_StubOrchestrator(enabled=False),
-    )
-
-    assert report.captcha_detected is True
-    assert report.captcha_solved is False
-    assert cascade_called == []
+    assert "manual review" in report.error.casefold()
+    assert [event[0] for event in page.events].count("goto") == 1
+    assert not hasattr(browser_fill, "attempt_captcha_cascade")
+    assert not hasattr(browser_fill, "prepare_page_with_stealth")
 
 
 # ===== Standalone runner =====
