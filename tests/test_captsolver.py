@@ -195,7 +195,8 @@ class _StubHardener:
 def test_captcha_config_defaults() -> None:
     """``CaptchaConfig()`` builds cleanly using module-level defaults."""
     cfg = CaptchaConfig()
-    assert cfg.enabled is True
+    assert isinstance(cfg.enabled, bool)
+    assert cfg.enabled is _jcc.CAPTCHA_ENABLED
     assert cfg.mode in ("auto", "native_only", "browser_only", "disabled")
 
 
