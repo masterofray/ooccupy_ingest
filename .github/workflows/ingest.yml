@@ -23,6 +23,16 @@ on:
         required: false
         type: boolean
         default: true
+      submit_applications:
+        description: "Explicitly enable the separate allowlisted ATS apply job"
+        required: false
+        type: boolean
+        default: false
+      application_kit:
+        description: "One kit path from artifacts/jobapply/agent_kits/ (e.g. 001-company-role.json)"
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -274,9 +284,12 @@ jobs:
       - name: Install Python dependencies
         run: |
           echo "=== Installing Python dependencies ==="
-          #uv sync --frozen
-          uv sync --frozen --extra jobapply
+          uv sync --frozen --extra jobapply --extra browser --group dev
+          uv run playwright install --with-deps chromium
           echo "OK: Dependencies synced"
+
+      - name: Run local-only regression and fixture tests
+        run: uv run pytest -q
 
       - name: Resolve NEON_INGEST_URL automatically from Neon CLI
         env:
@@ -438,6 +451,13 @@ jobs:
           OLLAMA_BASE_URL:      ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
           OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
           OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
+          GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL:    ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+          XAI_API_KEY:          ${{ secrets.XAI_API_KEY }}
+          XAI_MODEL:            ${{ vars.XAI_MODEL || 'grok-4.7' }}
+          AI_PROVIDER_ORDER:    ${{ vars.AI_PROVIDER_ORDER || 'gemini,openrouter,xai,ollama' }}
           LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
           OCCUPY_ARTIFACTS_DIR: artifacts
           JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '60' }}
@@ -492,6 +512,13 @@ jobs:
           OLLAMA_BASE_URL:      ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
           OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
           OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
+          GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL:    ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
+          XAI_API_KEY:          ${{ secrets.XAI_API_KEY }}
+          XAI_MODEL:            ${{ vars.XAI_MODEL || 'grok-4.7' }}
+          AI_PROVIDER_ORDER:    ${{ vars.AI_PROVIDER_ORDER || 'gemini,openrouter,xai,ollama' }}
           LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
           OCCUPY_ARTIFACTS_DIR: artifacts
           JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '60' }}
@@ -516,3 +543,89 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 7
+
+  apply:
+    name: Apply one explicitly selected ATS application
+    needs: ingest
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.submit_applications == true &&
+      inputs.application_kit != '' &&
+      vars.JOBAPPLY_ALLOW_SUBMIT == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONPATH: src
+      LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
+      JOBAPPLY_ALLOW_SUBMIT: ${{ vars.JOBAPPLY_ALLOW_SUBMIT }}
+      JOBAPPLY_PROFILE: config/candidate_profile.yaml
+      DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.NEON_DATABASE_URL }}
+      JOBAPPLY_CV_URL: ${{ secrets.JOBAPPLY_CV_URL }}
+      APPLICATION_KIT_INPUT: ${{ inputs.application_kit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+
+      - name: Resolve dependency lock for the isolated apply job
+        run: uv lock
+
+      - name: Install browser and jobapply dependencies
+        run: |
+          uv sync --frozen --extra jobapply --extra browser
+          uv run playwright install --with-deps chromium
+
+      - name: Download ingestion artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ooccupy-data-engine-artifacts-${{ github.run_id }}
+          path: artifacts
+
+      - name: Validate one selected kit and database DSN
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$APPLICATION_KIT_INPUT" in
+            artifacts/jobapply/agent_kits/*.json) ;;
+            *) echo "::error::Select exactly one JSON kit under artifacts/jobapply/agent_kits/"; exit 1 ;;
+          esac
+          test -f "$APPLICATION_KIT_INPUT" || { echo "::error::Selected application kit was not found in the downloaded artifact"; exit 1; }
+          [[ "$DATABASE_URL" == postgres://* || "$DATABASE_URL" == postgresql://* ]] || { echo "::error::DATABASE_URL must be a PostgreSQL DSN"; exit 1; }
+          [[ "$JOBAPPLY_ALLOW_SUBMIT" == "true" ]] || { echo "::error::JOBAPPLY_ALLOW_SUBMIT repo variable must be true"; exit 1; }
+          test -f sql/migrations/008_application_attempt_ledger.sql || { echo "::error::Application attempt ledger migration missing"; exit 1; }
+
+      - name: Install PostgreSQL client and apply idempotent submission ledger migration
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/008_application_attempt_ledger.sql
+
+      - name: Submit selected job with all three opt-ins
+        run: |
+          uv run python -m ooccupy_engine.jobapply fill \
+            --profile "$JOBAPPLY_PROFILE" \
+            --kit-file "$APPLICATION_KIT_INPUT" \
+            --max-jobs 1 \
+            --submit \
+            --strict
+
+      - name: Upload application screenshots and JSON report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ooccupy-jobapply-submission-${{ github.run_id }}
+          path: artifacts/jobapply/submissions/
+          if-no-files-found: warn
+          retention-days: 14
