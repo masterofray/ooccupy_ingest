@@ -87,27 +87,27 @@ All settings and defaults for `jobapply` and `agentic` are consolidated outside 
 
 ### JobApply review-queue engine (`jobapply/`)
 
-A local/CI package that takes `digest.json` (or remote Neon Assistant API results), validates your CV URL, filters jobs against `config/candidate_profile.yaml`, drafts tailored cover letters with automatic provider failover (**OpenRouter → Gemini → Ollama**), and writes a review-ready queue (`application_review_queue.csv`, `application_review_queue.md`, and per-job briefs in `briefs/`).
+A local/CI package that takes `digest.json`, validates your CV URL, filters jobs against `config/candidate_profile.yaml`, drafts tailored cover letters with configured failover (**Gemini → OpenRouter → xAI Grok → Ollama**), and writes a review-ready queue. Its separate Playwright `fill` path can submit only the configured Greenhouse, Lever, and Ashby ATS forms, and only after three opt-ins, hard gates, idempotency checks, caps, screenshot capture, and Neon intent persistence all pass.
 
-> **Important:** JobApply **never clicks "Submit" automatically** on third-party job boards. Review each brief and submit manually, then mark it done with `python -m ooccupy_engine.jobapply mark`.
+> **Important:** submission is disabled unless `[jobapply.submit] enabled=true`, `JOBAPPLY_ALLOW_SUBMIT=true`, and the CLI flag `--submit` are all present. A `STOP` file at `artifacts/jobapply/STOP` or `JOBAPPLY_KILL=true` blocks every click. CAPTCHA, login walls, bot defenses, sensitive legal/demographic/financial questions, and unknown required questions stop with `NEEDS_HUMAN`; no solver, stealth, or evasion is used. The ATS allowlist is an explicit owner decision, not a claim that those employers permit automation.
 
 See `src/ooccupy_engine/jobapply/README.md` for full command usage, architecture, and troubleshooting.
 
 ### Agentic AI evaluator (`agentic/`)
 
-A standalone multi-step AI evaluator designed for free self-hosted **Ollama** models on Google Colab or Kaggle (with automatic failover and optional **LangGraph** orchestration):
+A standalone multi-step AI evaluator that prefers self-hosted **Ollama** on Google Colab or Kaggle and falls back to Gemini, OpenRouter, or xAI Grok if the tunnel, bearer token, or configured Ollama model is unavailable (with optional **LangGraph** orchestration):
 
 1. **Blocker Check (`check_blockers`)** — fast Python rules (invalid URL, blocked domains such as `linkedin.com`, already-applied tracker check, `excluded_titles`, strict location mismatch).
 
 2. **Fit Evaluation (`evaluate_fit`)** — structured JSON scoring (`fit_score`, `confidence`, `should_apply`, `location_ok`, `visa_ok`, `strengths`, `gaps`, `short_pitch`, `reasoning`) labeled as `APPLY_READY`, `NEEDS_REVIEW`, or `SKIP`.
 
-3. **Cover Letter Drafting (`draft_cover_letter`)** — drafts tailored cover letters using Ollama with automatic fallback to smaller models or backup tunnels (`Colab → Kaggle`).
+3. **Cover Letter Drafting (`draft_cover_letter`)** — drafts tailored cover letters using the active provider, with smaller Ollama models/backup tunnels and cloud provider failover.
 
 4. **Application Kit Builder (`build_application_kit`)** — writes `agent_decisions.{json,md}` and per-job kits under `agent_kits/`.
 
 Key modules:
 
-* `ollama_client.py` — async `asyncio` + `httpx` client with tunnel waiting/polling, retries, URL failover, and backup model fallback.
+* `ollama_client.py` — async `asyncio` + `httpx` client with bearer-token health checks, configured-model validation, retries, URL failover, and backup model fallback.
 
 * `langgraph_workflow.py` — optional **LangGraph** state graph adding a self-critique cover-letter loop (`draft_cover` → `quality_check` → revise up to 2 times). Falls back cleanly if `langgraph` is not installed.
 
@@ -123,7 +123,7 @@ See `src/ooccupy_engine/agentic/README.md` for the full end-user guide and FAQ.
 
 * **Memory & anti-OOM guardrails** (`OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_NUM_GPU=0` in CPU mode, and watchdog auto-unload via `keep_alive=0`) to prevent sudden kernel restarts.
 
-* **Model pull failover** and **tunnel failover** (Cloudflare `trycloudflare.com` → `ngrok` when `NGROK_AUTHTOKEN` is set).
+* **Model pull failover** and **tunnel failover** (Cloudflare `trycloudflare.com` → `ngrok` when `NGROK_AUTHTOKEN` is set). Ollama remains on `127.0.0.1:11434`; a separate bearer-token gateway is exposed through the tunnel.
 
 * **Rotating file logs** (`logs/colab_agent.log`, rotated at 5 MB) plus optional **email alerts** on error or session duration warning (`MAX_SESSION_WARN_HOURS`, default `10.0`).
 
@@ -457,7 +457,9 @@ Safety boundaries implemented across the assistant, `jobapply`, and `agentic`:
 
 * Autofill suggestions preserve existing values and block passwords, hidden/file/submit controls, consent, signatures, attestations, demographic/protected questions, home address, and work-authorization/visa questions. Select inputs require an exact listed option.
 
-* Every autofill suggestion and `jobapply` brief requires human review. There is no endpoint or code path that clicks submit or transmits an application to an employer.
+* Autofill suggestions from the Neon Function remain human-reviewed and never submit. The separate local/CI `jobapply fill` submitter is opt-in only, allowlisted, capped, idempotent, and requires a PostgreSQL intent ledger before its fixed ATS submit selector can click.
+* The submitter never solves CAPTCHA or bot defenses. It records `NEEDS_HUMAN` and moves on; sensitive questions require explicit owner-maintained `preapproved_answers` entries.
+* A click is not recorded as an application unless a confirmation page/text/URL is observed. Otherwise the state is `SUBMITTED_UNCONFIRMED`.
 
 * AI matching is additive. It cannot raise a role above the hard-blocker cap applied by deterministic matching.
 
@@ -506,14 +508,36 @@ For `jobapply` and `agentic` locally:
 # Plan & draft review queue from latest digest.json
 python -m ooccupy_engine.jobapply plan --profile config/candidate_profile.yaml --min-score 30 --limit 30
 
-# Run multi-step Ollama agent (requires Colab/Kaggle tunnel URL)
+# Run the multi-provider agent (Ollama if available; cloud fallback otherwise)
 python -m ooccupy_engine.jobapply agent --profile config/candidate_profile.yaml --min-score 60 --limit 15 \
   --ollama-url "https://<your-tunnel>.trycloudflare.com" --ollama-model "qwen2.5:3b-instruct"
 
 # Check tracker stats or mark a job applied
 python -m ooccupy_engine.jobapply stats
-
 ```
+
+### Optional ATS submission (manual selection, strict safety gates)
+
+Install the optional browser extra with `uv sync --extra jobapply --extra browser`. First run exactly one selected kit in dry-run mode; it fills and validates local/allowlisted forms but never clicks Submit:
+
+```bash
+python -m ooccupy_engine.jobapply fill \
+  --profile config/candidate_profile.yaml \
+  --kit-file artifacts/jobapply/agent_kits/<selected-kit>.json \
+  --max-jobs 1 --dry-run --strict
+```
+
+Real submission requires all three opt-ins: `enabled=true` in `[jobapply.submit]`, `JOBAPPLY_ALLOW_SUBMIT=true`, and `--submit`. A valid PostgreSQL `DATABASE_URL`, applied `sql/migrations/008_application_attempt_ledger.sql`, verified CV upload, absent kill switch, confidence/hard-constraint gates, ATS allowlist membership, no prior attempt, and available per-run/daily capacity are also mandatory. After choosing one specific posting and reviewing the dry-run report, the exact one-job command is:
+
+```bash
+export JOBAPPLY_ALLOW_SUBMIT=true
+python -m ooccupy_engine.jobapply fill \
+  --profile config/candidate_profile.yaml \
+  --kit-file artifacts/jobapply/agent_kits/<selected-kit>.json \
+  --max-jobs 1 --submit --strict
+```
+
+The CI `apply` job is separate and runs only on `workflow_dispatch` with `submit_applications=true`, one explicit kit path, and the repository variable `JOBAPPLY_ALLOW_SUBMIT=true`. Do not enable automation until you have checked the relevant employer and ATS Terms of Service. Automated submissions may violate those terms, trigger spam/fraud defenses, or lead to account restrictions; GitHub-hosted runners and Colab/Kaggle tunnel IPs are datacenter-origin traffic and are especially likely to receive CAPTCHA/login challenges. The owner must make and periodically re-check the ATS allowlist decision.
 
 For a real local pipeline run after deployment:
 
@@ -631,10 +655,14 @@ Configure these in **GitHub → Settings → Secrets and variables → Actions**
 | `NEON_API_KEY` | Optional (CI deploy) | Neon Function Deploy | Neon API key used by `ingest.yml` to deploy/update the Neon Function and resolve `NEON_INGEST_URL`. | 
 | `NEON_PROJECT_ID` | Optional (CI deploy) | Neon Function Deploy | Neon project ID (can be stored as either a Variable or a Secret; CI checks `vars.NEON_PROJECT_ID || secrets.NEON_PROJECT_ID`). | 
 | `JOBAPPLY_CV_URL` | Optional (required for `jobapply`) | JobApply | Direct HTTPS link to your PDF resume. If unset, the `jobapply` CI step is skipped with a warning. | 
-| `DATABASE_URL` | Optional | JobApply DB cache | PostgreSQL connection string (`postgresql://...`) for caching cover letters and tracking errors. **Do not** set this to `NEON_INGEST_URL` (`https://...`). Falls back to `NEON_DATABASE_URL` if unset. | 
+| `DATABASE_URL` | Required for real submit | JobApply / Neon | PostgreSQL DSN (`postgresql://...`), never the HTTPS ingest/function URL. Falls back to `NEON_DATABASE_URL`. | 
+| `JOBAPPLY_ALLOW_SUBMIT` | unset / false | JobApply submitter | Second opt-in; must equal `true` together with config and `--submit`. |
+| `JOBAPPLY_KILL` | unset / false | JobApply submitter | Emergency kill switch; `true` blocks submission. `artifacts/jobapply/STOP` is the file kill switch. |
 | `NEON_DATABASE_URL` | Optional (fallback) | JobApply DB cache | Fallback PostgreSQL connection string used only if `DATABASE_URL` is not set. | 
 | `OPENROUTER_API_KEY` | Optional | AI Provider | API key for OpenRouter (used by Neon Function and as primary cover-letter provider in `jobapply`). | 
-| `GEMINI_API_KEY` | Optional | AI Provider | API key for Google Gemini (used by Neon Function and as secondary cover-letter fallback in `jobapply`). | 
+| `GEMINI_API_KEY` | Optional | AI Provider | API key for Google Gemini. | 
+| `XAI_API_KEY` | Optional | AI Provider | API key for xAI Grok through the official Responses API. |
+| `XAI_MODEL` | `grok-4.7` | AI Provider | Model ID passed to xAI; override through env/config. |
 | `XAI_API_KEY` | Optional | AI Provider | API key for xAI Grok (used in the Neon Function AI provider fallback chain). | 
 | `CLOUDFLARE_API_TOKEN` | Optional | AI Provider | API token for Cloudflare Workers AI (paired with `CLOUDFLARE_ACCOUNT_ID`). | 
 | `OLLAMA_API_KEY` | Optional | Agentic / Ollama | Optional bearer/API key for your self-hosted Ollama gateway (falls back to `COLAB_API_KEY` → `KAGGLE_API_KEY`). | 
