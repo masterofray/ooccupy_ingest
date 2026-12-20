@@ -7,6 +7,9 @@
   # Register the 2-hour scheduled task:
   powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 -ColabUrl "https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID"
 
+  for the example:
+  https://colab.research.google.com/drive/1m5F7HMfB241a8OXF4ElwDND4-CVF1Njh
+
 .EXAMPLE
   # Test the task immediately:
   powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 -RunNow
@@ -21,7 +24,7 @@ param(
     [string]$Distro        = "Ubuntu-24.04",
     [string]$WslUser       = "",
     [string]$ScriptPathWsl = "",
-    [string]$ColabUrl      = "https://colab.research.google.com/drive/REPLACE_WITH_YOUR_NOTEBOOK_ID",
+    [string]$ColabUrl      = "https://colab.research.google.com/drive/1m5F7HMfB241a8OXF4ElwDND4-CVF1Njh",
     [int]$IntervalHours    = 2,
     [switch]$RunNow,
     [switch]$Unregister
