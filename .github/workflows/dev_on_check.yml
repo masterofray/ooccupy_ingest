@@ -54,7 +54,7 @@ jobs:
           fi
           if [ -f pyproject.toml ]; then
             echo "Found pyproject.toml, installing editable..."
-            pip install -e . || true
+            pip install -e ".[browser]" || true
           fi
           pip install \
             httpx \
@@ -64,8 +64,10 @@ jobs:
             tenacity \
             selenium \
             mcp \
+            playwright \
             pytest \
             pytest-asyncio
+          python -m playwright install --with-deps chromium
           echo "=== Installed Packages ==="
           pip list
 
