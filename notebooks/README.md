@@ -78,7 +78,15 @@ To prevent the common **"Your session crashed after using all available RAM"** r
 
 ---
 
-## 3. Troubleshooting (When Something Goes Wrong)
+## 3. Secure tunnel endpoint
+
+Ollama binds only to `127.0.0.1:11434`. The notebook starts `notebooks/scheduling/ollama_gateway.py` on `11435` with a random/owner-supplied `OLLAMA_GATEWAY_TOKEN` (minimum 24 characters); Cloudflare/ngrok tunnels point to the gateway, not directly to Ollama. The gateway requires `Authorization: Bearer <token>` for every allowed request and rejects unauthenticated traffic with HTTP 401. It proxies only required read/chat API paths and does not log the token or prompt body.
+
+Store the same token as the GitHub Actions secret `OLLAMA_API_KEY`, and store the printed public endpoint as the repository variable `OLLAMA_BASE_URL`. The optional `GH_VARIABLE_TOKEN` must be a fine-grained token with Actions Variables write permission; it can update only the repository URL variable from the notebook. The token value is never printed. Alternatively, update the variable manually. Never put the gateway token in a repository variable or notebook output.
+
+The notebook verifies that the tunnel accepts the bearer token and that `ACTIVE_MODEL` is installed before publishing the URL. CI repeats endpoint, token, and model checks; if Ollama is unavailable, invalid, or missing the model, the agent falls back to configured cloud LLM providers.
+
+## 4. Troubleshooting (When Something Goes Wrong)
 
 | Problem | Cause | What to Do |
 |---|---|---|
@@ -92,7 +100,7 @@ To prevent the common **"Your session crashed after using all available RAM"** r
 
 ---
 
-## 4. Frequently Asked Questions (FAQ)
+## 5. Frequently Asked Questions (FAQ)
 
 **Q: Can I run Colab and Kaggle at the same time as primary + backup?**  
 Yes! Run Colab as `OLLAMA_BASE_URL` and Kaggle as `OLLAMA_FALLBACK_URLS` in GitHub Variables. Your `OllamaClient` will automatically switch to Kaggle if Colab disconnects.
