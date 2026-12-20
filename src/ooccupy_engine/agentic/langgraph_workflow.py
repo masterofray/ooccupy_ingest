@@ -45,6 +45,13 @@ from ..configs.jobapplyconf import (
     ApplicationConfig,
     COVER_LETTER_SYSTEM_PROMPT,
     OllamaAgentConfig,
+    DEFAULT_AGENT_COVER_LETTER_TEMPERATURE,
+    DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS,
+    DEFAULT_AGENT_QUALITY_TEMPERATURE,
+    DEFAULT_AGENT_QUALITY_MAX_TOKENS,
+    DEFAULT_AGENT_QUALITY_MIN_WORDS,
+    DEFAULT_AGENT_JOB_DESCRIPTION_CHARS,
+    DEFAULT_AGENT_MAX_REVISIONS,
 )
 from .agent import AgentDecision, JobApplyAgent, _extract_json_object
 from .ollama_client import OllamaAllEndpointsFailedError, OllamaClient
@@ -267,8 +274,8 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
                 COVER_LETTER_SYSTEM_PROMPT,
                 prompt,
                 json_mode=False,
-                temperature=0.6,
-                max_tokens=700,
+                temperature=DEFAULT_AGENT_COVER_LETTER_TEMPERATURE,
+                max_tokens=DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS,
             )
             logger.debug("[graph:draft_cover] rev=%d (%d chars) for '%s'", rev + 1, len(draft), state["title"])
         except Exception as exc:
@@ -286,7 +293,7 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
         issues: list[str] = []
         if not draft.startswith("Dear Hiring Manager"):
             issues.append("Start with 'Dear Hiring Manager,'")
-        if words < 120:
+        if words < DEFAULT_AGENT_QUALITY_MIN_WORDS:
             issues.append(f"Too short ({words} words; target 250-350).")
         if "**" in draft or "\n- " in draft:
             issues.append("Remove markdown formatting and bullet points.")
@@ -301,8 +308,8 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
                 _QUALITY_SYSTEM_PROMPT,
                 f"ROLE: {state['title']} @ {state['company']}\n\nCOVER LETTER:\n{draft}",
                 json_mode=True,
-                temperature=0.1,
-                max_tokens=300,
+                temperature=DEFAULT_AGENT_QUALITY_TEMPERATURE,
+                max_tokens=DEFAULT_AGENT_QUALITY_MAX_TOKENS,
             )
             parsed = _extract_json_object(raw)
             passed = bool(parsed.get("passed", True))
@@ -402,7 +409,7 @@ def _initial_state(
         "application_url": apply_url,
         "source": _string_field(job, item, "source") or "unknown",
         "location": _string_field(job, item, "location"),
-        "description": _extract_description(item, job)[:4000],
+        "description": _extract_description(item, job)[:DEFAULT_AGENT_JOB_DESCRIPTION_CHARS],
         "upstream_score": _score(item),
         "revision_count": 0,
         "max_revisions": max(1, max_revisions),
@@ -418,7 +425,7 @@ async def run_langgraph_or_fallback(
     ollama: OllamaClient | None = None,
     known_ids: set[str] | None = None,
     generate_cover_letter: bool = True,
-    max_revisions: int = 2,
+    max_revisions: int = DEFAULT_AGENT_MAX_REVISIONS,
     thread_id: str | None = None,
 ) -> AgentDecision:
     """Run via native LangGraph if installed; otherwise execute identical graph in pure Python."""
