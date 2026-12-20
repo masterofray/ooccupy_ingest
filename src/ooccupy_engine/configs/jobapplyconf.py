@@ -236,6 +236,74 @@ def load_submit_config() -> JobApplySubmitConfig:
         )),
     )
 
+@dataclass(frozen=True, slots=True)
+class TelegramNotifyConfig:
+    """Fail-soft Telegram queue-notification settings. Secrets are environment-only."""
+
+    enabled: bool
+    parse_mode: str
+    max_message_chars: int
+    title_max_chars: int
+    company_max_chars: int
+    reason_max_chars: int
+    application_url_max_chars: int
+    job_id_max_chars: int
+    artifact_path_max_chars: int
+    cover_letter_inline_max_chars: int
+    cover_letter_preview_chars: int
+    http_timeout_sec: float
+
+
+_TELEGRAM_PARSE_MODE = _ini_str(
+    _PARSER, "jobapply.notify.telegram", "parse_mode", "HTML"
+).strip()
+_TELEGRAM_PARSE_MODE = "" if _TELEGRAM_PARSE_MODE.casefold() in {"none", "off", ""} else _TELEGRAM_PARSE_MODE
+if _TELEGRAM_PARSE_MODE.casefold() == "html":
+    _TELEGRAM_PARSE_MODE = "HTML"
+elif _TELEGRAM_PARSE_MODE.casefold() == "markdownv2":
+    _TELEGRAM_PARSE_MODE = "MarkdownV2"
+elif _TELEGRAM_PARSE_MODE:
+    raise ValueError("Invalid Telegram parse_mode; expected HTML, MarkdownV2, or none.")
+
+
+def load_telegram_notify_config() -> TelegramNotifyConfig:
+    """Load Telegram presentation/timeout settings; never reads credentials."""
+    return TelegramNotifyConfig(
+        enabled=_ini_bool(_PARSER, "jobapply.notify.telegram", "enabled", False),
+        parse_mode=_TELEGRAM_PARSE_MODE,
+        max_message_chars=max(512, min(4096, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "max_message_chars", 3800
+        ))),
+        title_max_chars=max(32, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "title_max_chars", 180
+        )),
+        company_max_chars=max(32, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "company_max_chars", 140
+        )),
+        reason_max_chars=max(80, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "reason_max_chars", 500
+        )),
+        application_url_max_chars=max(100, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "application_url_max_chars", 900
+        )),
+        job_id_max_chars=max(32, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "job_id_max_chars", 180
+        )),
+        artifact_path_max_chars=max(80, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "artifact_path_max_chars", 500
+        )),
+        cover_letter_inline_max_chars=max(0, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "cover_letter_inline_max_chars", 600
+        )),
+        cover_letter_preview_chars=max(0, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "cover_letter_preview_chars", 300
+        )),
+        http_timeout_sec=max(1.0, _ini_float(
+            _PARSER, "jobapply.notify.telegram", "http_timeout_sec", 10.0
+        )),
+    )
+
+
 # Regex helpers used across jobapply
 TITLE_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
 SENSITIVE_URI_RE   = re.compile(r"(?:https?|postgres(?:ql)?|redis|mysql)://\S+", re.IGNORECASE)
