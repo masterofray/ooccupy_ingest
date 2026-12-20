@@ -2,7 +2,7 @@
 
 JobApply takes the job list produced by your OOccupy scraper (`digest.json`), filters it against your personal profile (`config/candidate_profile.yaml`), checks that your resume link works, drafts tailored cover letters with AI, and creates an organized review folder for you.
 
-> **Important:** JobApply **never clicks "Submit" automatically** on job boards (such as Greenhouse, Lever, Workday, or LinkedIn). Most job boards forbid automated submission and can ban your account. Instead, JobApply prepares everything so you can review and apply in seconds, then mark the job as done.
+> **Submission safety:** the default workflow prepares a review queue. A separate Playwright `fill` command can submit only Greenhouse, Lever, and Ashby forms when all three opt-ins and every deterministic gate pass. CAPTCHA, bot defenses, login walls, sensitive questions, and unknown required fields always stop for human review. The implementation does not solve CAPTCHAs, evade defenses, or interact with non-allowlisted ATSs. ATS automation may violate employer/ATS Terms of Service and can result in rate limits, spam flags, or account restrictions.
 
 ---
 
@@ -14,13 +14,14 @@ All settings and default values are stored centrally outside this folder:
 
 | File | Plain-English Purpose |
 |---|---|
-| `__main__.py` | The command-line tool (`python -m ooccupy_engine.jobapply`). Supports 4 commands: `plan`, `agent`, `stats`, and `mark`. |
+| `__main__.py` | The command-line tool (`python -m ooccupy_engine.jobapply`). Supports `plan`, `agent`, `fill`, `stats`, and `mark`. |
 | `client.py` | Loads jobs either from a local `digest.json` file or from your remote Neon Assistant API (`NEON_INGEST_URL`). |
 | `matching.py` | Checks if a job title matches your `target_titles`, validates HTTPS URLs, and blocks disallowed domains (like `linkedin.com`). |
 | `resume.py` | Sends a quick `HEAD` request to verify your CV link returns a real PDF (not a 404 or login page). |
 | `planner.py` | The core filter & sorter. Removes invalid links, blocked domains, duplicates, low scores, non-matching titles, and already-applied jobs. |
-| `coverletter.py` | Writes tailored cover letters with automatic failover: **OpenRouter → Gemini → Ollama (Colab/Kaggle)**. |
-| `database.py` | Optional PostgreSQL (Neon) storage for caching cover letters, tracking AI errors, and logging submitted applications. |
+| `coverletter.py` | Writes tailored cover letters with configurable failover: **Gemini → OpenRouter → xAI Grok → Ollama**. |
+| `submitter.py` | Fail-closed ATS state machine with three opt-ins, caps, kill switch, screenshot, intent ledger, and confirmation evidence. |
+| `database.py` | PostgreSQL (Neon) provider telemetry and idempotent application-attempt ledger. |
 | `tracking.py` | Reads and saves `application_tracker.json` so you never get the same job twice across runs. |
 | `writer.py` | Creates your output files: `application_review_queue.csv`, `application_review_queue.md`, and per-job briefs inside `briefs/`. |
 | `service.py` | Optional FastAPI web server (`/healthz`, `/stats`, `/plan`, `/mark`) if you want to trigger JobApply over HTTP. |
@@ -43,6 +44,8 @@ export DATABASE_URL="postgresql://user:password@host/dbname"
 export OPENROUTER_API_KEY="sk-or-..."
 export GEMINI_API_KEY="AIza..."
 export GEMINI_MODEL="gemini-3.5-flash-lite"
+export XAI_API_KEY="<set-in-secret-store>"  # optional Grok fallback
+export XAI_MODEL="grok-4.7"
 
 # Optional logging control (DEBUG shows every detailed step)
 export LOG_LEVEL="INFO"
@@ -73,7 +76,43 @@ python -m ooccupy_engine.jobapply agent \
   --limit 15
 ```
 
-### Command 3 — `mark` (Record a Job After You Apply or Skip)
+### Command 3 — `fill` (Dry-run first; explicit opt-in for real ATS submission)
+
+Install the optional browser dependency group:
+
+```bash
+uv sync --extra jobapply --extra browser
+uv run playwright install chromium
+```
+
+The normal and explicit dry-run path never clicks Submit:
+
+```bash
+python -m ooccupy_engine.jobapply fill \
+  --profile config/candidate_profile.yaml \
+  --kit-file artifacts/jobapply/agent_kits/<selected-kit>.json \
+  --max-jobs 1 --dry-run --strict
+```
+
+A real one-job submission requires all of the following: `[jobapply.submit] enabled=true`; `JOBAPPLY_ALLOW_SUBMIT=true`; `--submit`; a PostgreSQL DSN in `DATABASE_URL`; the additive ledger migration applied; an allowed ATS host (`greenhouse`, `lever`, or `ashby` by default); `APPLY_READY`, confidence at or above the configured threshold, explicit passing hard constraints, no existing tracker/database attempt, and available configured daily/run capacity. It also requires a verified resume upload, all required fields filled, and no unresolved sensitive or unknown question. `artifacts/jobapply/STOP` or `JOBAPPLY_KILL=true` always prevents clicks.
+
+After you have personally selected one posting and inspected its dry-run screenshot/report, the real command is:
+
+```bash
+export JOBAPPLY_ALLOW_SUBMIT=true
+python -m ooccupy_engine.jobapply fill \
+  --profile config/candidate_profile.yaml \
+  --kit-file artifacts/jobapply/agent_kits/<selected-kit>.json \
+  --max-jobs 1 --submit --strict
+```
+
+Before using it, ensure `sql/migrations/008_application_attempt_ledger.sql` has been applied to Neon. The submitter writes an intent before clicking and records an application as applied only when it sees configured confirmation text or a confirmation URL. A click without evidence becomes `SUBMITTED_UNCONFIRMED`. A failed DB write or uncertain gate stops the run.
+
+**Human review is mandatory** for CAPTCHAs, login walls, bot defenses, work authorization/visa, demographic/EEO, disability, criminal record, consent/attestation/signature, salary, and unknown required questions unless an explicit owner-approved answer exists under the dedicated `preapproved_answers` profile key. The system never guesses an answer from ordinary profile fields.
+
+The ATS allowlist is an explicit owner policy decision, not a claim of permission. Review the employer and platform Terms of Service. Automated applications can cause account bans, account restrictions, spam flags, or legal/contractual issues. Datacenter IPs (GitHub runners, Colab, Kaggle) are more likely to trigger security checks; the correct result is `NEEDS_HUMAN`, not evasion.
+
+### Command 4 — `mark` (Record a Job After You Apply or Skip)
 ```bash
 # After submitting an application manually
 python -m ooccupy_engine.jobapply mark \
@@ -91,7 +130,7 @@ python -m ooccupy_engine.jobapply mark --job-id "<JOB_ID>" --status forget
 ```
 Supported statuses: `applied`, `skipped`, `interview`, `offer`, `rejected`, `forget`.
 
-### Command 4 — `stats` (Check Your Counts)
+### Command 5 — `stats` (Check Your Counts)
 ```bash
 python -m ooccupy_engine.jobapply stats
 ```
