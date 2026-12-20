@@ -22,7 +22,8 @@ from ooccupy_engine.jobapply.browser_fill import (
 
 def test_detect_ats() -> None:
     assert detect_ats("https://boards.greenhouse.io/acme/jobs/12345") == "greenhouse"
-    assert detect_ats("https://company.com/careers?gh_jid=9999") == "greenhouse"
+    # ATS identity is based on hostname only, never query-string hints.
+    assert detect_ats("https://company.com/careers?gh_jid=9999") == "generic"
     assert detect_ats("https://jobs.lever.co/acme/abc-123") == "lever"
     assert detect_ats("https://jobs.ashbyhq.com/acme/def-456") == "ashby"
     assert detect_ats("https://careers.example.com/apply") == "generic"
@@ -51,10 +52,8 @@ def test_match_field_value_standard_and_screening() -> None:
     assert match_field_value("LinkedIn Profile", fa) == ("linkedin_url", "https://linkedin.com/in/aryanto")
     assert match_field_value("Current Company", fa) == ("current_company", "Acme Corp")
     assert match_field_value("Current Title", fa) == ("current_title", "ML Engineer")
-    assert match_field_value("Will you now or in the future require visa sponsorship?", fa) == (
-        "requires_visa_sponsorship",
-        "Yes",
-    )
+    # Visa/work-authorisation questions are never sourced from general profile keys.
+    assert match_field_value("Will you now or in the future require visa sponsorship?", fa) == (None, "")
     assert match_field_value("Why do you want to join Acme?", fa) == (
         "screening_qa.why_this_company",
         "I admire Acme's applied ML focus.",
