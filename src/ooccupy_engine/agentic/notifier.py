@@ -33,6 +33,13 @@ from datetime import UTC, datetime
 from email.message import EmailMessage
 
 from ..configs import logger
+from ..configs.jobapplyconf import (
+    DEFAULT_AGENTIC_ALERT_EMAIL,
+    DEFAULT_SMTP_HOST,
+    DEFAULT_SMTP_PORT,
+    DEFAULT_SMTP_TIMEOUT_SEC,
+    DEFAULT_SMTP_USE_TLS,
+)
 
 
 class EmailNotifier:
@@ -41,10 +48,10 @@ class EmailNotifier:
     def __init__(
         self,
         *,
-        to_email: str = "aryanto.dandan@gmail.com",
-        smtp_host: str = "smtp.gmail.com",
-        smtp_port: int = 587,
-        use_tls: bool = True,
+        to_email: str = DEFAULT_AGENTIC_ALERT_EMAIL,
+        smtp_host: str = DEFAULT_SMTP_HOST,
+        smtp_port: int = DEFAULT_SMTP_PORT,
+        use_tls: bool = DEFAULT_SMTP_USE_TLS,
         smtp_user: str | None = None,
         smtp_password: str | None = None,
     ) -> None:
@@ -85,7 +92,7 @@ class EmailNotifier:
                 "Sending email alert to %s via %s:%d (subject=%r).",
                 self.to_email, self.smtp_host, self.smtp_port, subject,
             )
-            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=20) as server:
+            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=DEFAULT_SMTP_TIMEOUT_SEC) as server:
                 if self.use_tls:
                     server.starttls()
                 server.login(self.smtp_user, self._smtp_password)
