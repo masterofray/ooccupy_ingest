@@ -39,7 +39,9 @@ jobs:
         run: uv lock
 
       - name: Install dependencies
-        run: uv sync --frozen
+        run: |
+          uv sync --frozen --extra jobapply --extra browser --group dev
+          uv run playwright install --with-deps chromium
 
       - name: Ruff
         continue-on-error: true
