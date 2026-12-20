@@ -36,7 +36,11 @@ from typing import Any
 import httpx
 
 from ..configs import logger
-from ..configs.jobapplyconf import OllamaAgentConfig
+from ..configs.jobapplyconf import (
+    OllamaAgentConfig,
+    DEFAULT_OLLAMA_CONNECT_TIMEOUT_SEC,
+    DEFAULT_OLLAMA_HEALTH_TIMEOUT_SEC,
+)
 from .notifier import EmailNotifier
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
@@ -92,7 +96,7 @@ class OllamaClient:
         """Lazily create a persistent ``httpx.AsyncClient`` connection pool."""
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(self.cfg.timeout_sec, connect=15.0),
+                timeout=httpx.Timeout(self.cfg.timeout_sec, connect=DEFAULT_OLLAMA_CONNECT_TIMEOUT_SEC),
                 follow_redirects=False,
             )
             logger.debug(
@@ -122,7 +126,7 @@ class OllamaClient:
         url = f"{base_url.rstrip('/')}/api/tags"
         client = self._get_client()
         try:
-            resp = await client.get(url, headers=self._headers(), timeout=15.0)
+            resp = await client.get(url, headers=self._headers(), timeout=DEFAULT_OLLAMA_HEALTH_TIMEOUT_SEC)
             if resp.status_code >= 400:
                 logger.debug("Health probe %s returned HTTP %d.", url, resp.status_code)
                 return False, [], f"HTTP {resp.status_code}"
@@ -143,18 +147,18 @@ class OllamaClient:
         for ep in self.endpoints:
             ok, models, detail = await self.check_endpoint(ep)
             if ok:
+                matched_model = next((candidate for candidate in self.models if candidate in models), None)
+                if matched_model is None:
+                    errors.append(f"{ep} (none of the configured models are installed)")
+                    continue
                 self.active_endpoint = ep
-                # Pick first available model from our priority list if present
-                for candidate in self.models:
-                    if candidate in models:
-                        self.active_model = candidate
-                        break
+                self.active_model = matched_model
                 logger.info(
                     "Ollama ready at %s (active_model=%s, pulled=%d).",
                     ep, self.active_model, len(models),
                     extra={"host": ep, "model": self.active_model},
                 )
-                return True, f"{ep}: {detail}"
+                return True, f"{ep}: {detail}; configured model installed"
             errors.append(f"{ep} ({detail})")
         return False, "; ".join(errors) or "no endpoints configured"
 
