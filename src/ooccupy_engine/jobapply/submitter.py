@@ -440,7 +440,7 @@ def _write_submission_reports(reports: list[SubmissionReport], output_dir: Path)
     )
 
 
-async def run_submitter(
+async def _run_submitter_impl(
     *,
     kits_dir: Path,
     tracker: ApplicationTracker,
@@ -693,6 +693,114 @@ async def run_submitter(
     _write_submission_reports(reports, out_dir)
     return reports
 
+
+
+async def run_submitter(
+    *,
+    kits_dir: Path,
+    tracker: ApplicationTracker,
+    config: JobApplySubmitConfig,
+    database: Database | None,
+    cli_submit: bool,
+    dry_run: bool = False,
+    kit_file: Path | None = None,
+    resume_file: Path | None = None,
+    screenshots_dir: Path | None = None,
+    max_jobs: int | None = None,
+    headless: bool = True,
+    executable_path: str | None = None,
+    resume_url: str = "",
+    allow_fixture_host: bool = False,
+    route_setup: Callable[[Any], Any] | None = None,
+) -> list[SubmissionReport]:
+    """Run submitter and notify once for its complete NEEDS_HUMAN batch."""
+    reports = await _run_submitter_impl(
+        kits_dir=kits_dir,
+        tracker=tracker,
+        config=config,
+        database=database,
+        cli_submit=cli_submit,
+        dry_run=dry_run,
+        kit_file=kit_file,
+        resume_file=resume_file,
+        screenshots_dir=screenshots_dir,
+        max_jobs=max_jobs,
+        headless=headless,
+        executable_path=executable_path,
+        resume_url=resume_url,
+        allow_fixture_host=allow_fixture_host,
+        route_setup=route_setup,
+    )
+
+    human_reports = [
+        report for report in reports
+        if report.outcome == SubmissionOutcome.NEEDS_HUMAN.value
+    ]
+    if human_reports:
+        try:
+            from .notify_telegram import TelegramNotifier
+
+            loaded_kits = load_ready_kits(
+                kits_dir, kit_file=kit_file, decisions_filter={"APPLY_READY"}
+            )
+            kits_by_id = {str(kit.get("job_id") or ""): kit for kit in loaded_kits}
+            packets: list[dict[str, Any]] = []
+            for report in human_reports:
+                kit = kits_by_id.get(report.job_id, {})
+                packets.append({
+                    "job_id": report.job_id,
+                    "title": report.title,
+                    "company": report.company,
+                    "reason": _telegram_human_reason(report),
+                    "match_score": kit.get("fit_score", kit.get("match_score", kit.get("score"))),
+                    "confidence": report.confidence,
+                    "application_url": report.application_url,
+                    "cover_letter": kit.get("cover_letter", ""),
+                    "cover_letter_file": kit.get("cover_letter_file", ""),
+                    "brief_file": kit.get("brief_file", "") or _sibling_brief_path(kit),
+                })
+            await TelegramNotifier().send_needs_human_batch(packets)
+        except Exception as exc:
+            # Notification must not change an already-recorded application outcome.
+            logger.warning(
+                "Telegram queue notification wrapper failed (%s); submitter results are unchanged.",
+                type(exc).__name__,
+            )
+    return reports
+
+
+def _telegram_human_reason(report: SubmissionReport) -> str:
+    """Return a readable blocker detail without changing the stored outcome."""
+    fill = report.fill_report if isinstance(report.fill_report, dict) else {}
+    if fill.get("captcha_detected"):
+        return "CAPTCHA detected; manual verification required"
+    if fill.get("auth_wall_detected"):
+        return "login wall detected; sign-in requires human action"
+    if fill.get("bot_defense_detected"):
+        return "bot-defense challenge detected; manual review required"
+
+    sensitive = fill.get("sensitive_questions") or []
+    if sensitive:
+        question_text = "; ".join(str(item).strip() for item in sensitive if str(item).strip())
+        if question_text:
+            return "sensitive question requires a human answer: " + question_text[:360]
+
+    unanswered = fill.get("unfilled_questions") or []
+    if unanswered:
+        question_text = "; ".join(str(item).strip() for item in unanswered if str(item).strip())
+        if question_text:
+            return "unanswered question: " + question_text[:360]
+
+    return report.reason or "human review required"
+
+
+def _sibling_brief_path(kit: dict[str, Any]) -> str:
+    """Return the agent writer's Markdown kit path when the JSON is known."""
+    kit_path = str(kit.get("_kit_path") or "").strip()
+    if not kit_path:
+        return ""
+    candidate = Path(kit_path).with_suffix(".md")
+    return str(candidate) if candidate.is_file() else ""
 
 def _to_fill_report(report: SubmissionReport) -> FillReport:
     payload = report.fill_report
