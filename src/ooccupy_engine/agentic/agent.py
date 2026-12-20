@@ -654,8 +654,14 @@ def write_agent_outputs(
             continue
         kit_idx += 1
         slug = _slugify(d.title)
-        (kits_dir / f"{kit_idx:03d}-{slug}.json").write_text(
-            json.dumps(d.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        kit_json_path = kits_dir / f"{kit_idx:03d}-{slug}.json"
+        kit_markdown_path = kits_dir / f"{kit_idx:03d}-{slug}.md"
+        cover_letter_path = kits_dir / f"{kit_idx:03d}-{slug}.txt" if d.cover_letter else None
+        kit_payload = d.to_dict()
+        kit_payload["brief_file"] = str(kit_markdown_path)
+        kit_payload["cover_letter_file"] = str(cover_letter_path) if cover_letter_path else ""
+        kit_json_path.write_text(
+            json.dumps(kit_payload, indent=2, ensure_ascii=False), encoding="utf-8"
         )
         lines = [
             f"# {kit_idx}. {d.title} — {d.company} ({d.decision})",
@@ -679,9 +685,9 @@ def write_agent_outputs(
                 lines.append(f"- **{k}:** {v}")
         if d.cover_letter:
             lines.extend(["", "## Cover letter", "", "```text", d.cover_letter, "```"])
-        (kits_dir / f"{kit_idx:03d}-{slug}.md").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8"
-        )
+        kit_markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if cover_letter_path is not None:
+            cover_letter_path.write_text(d.cover_letter, encoding="utf-8")
 
     logger.info(
         "Wrote agent decisions and %d application kit(s) to %s.", kit_idx, kits_dir
@@ -783,6 +789,49 @@ async def run_agent_pipeline(
             decisions.append(decision)
 
         written = write_agent_outputs(decisions, app_config.output_dir, agent_config)
+
+        # Agent triage uses NEEDS_REVIEW as its existing manual-review decision.
+        # Notify only after the per-job Markdown kit/brief has been persisted.
+        review_packets: list[dict[str, Any]] = []
+        kits_dir = Path(written["kits_dir"])
+        kit_by_job_id: dict[str, dict[str, Any]] = {}
+        for kit_path in sorted(kits_dir.glob("*.json")):
+            try:
+                kit_data = json.loads(kit_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(kit_data, dict):
+                kit_data.setdefault("_kit_path", str(kit_path))
+                kit_by_job_id[str(kit_data.get("job_id") or "")] = kit_data
+
+        for decision in decisions:
+            if decision.decision != "NEEDS_REVIEW":
+                continue
+            kit_data = kit_by_job_id.get(decision.job_id, {})
+            reasons = "; ".join(decision.blocker_reasons)
+            review_packets.append({
+                "job_id": decision.job_id,
+                "title": decision.title,
+                "company": decision.company,
+                "reason": reasons or decision.reasoning or "agent_triage_requires_manual_review",
+                "fit_score": decision.fit_score,
+                "confidence": decision.confidence,
+                "application_url": decision.application_url,
+                "cover_letter": decision.cover_letter,
+                "cover_letter_file": kit_data.get("cover_letter_file", ""),
+                "brief_file": kit_data.get("brief_file", ""),
+            })
+        if review_packets:
+            try:
+                from ..jobapply.notify_telegram import TelegramNotifier
+
+                await TelegramNotifier().send_needs_human_batch(review_packets)
+            except Exception as exc:
+                logger.warning(
+                    "Telegram agent-review notification failed (%s); agent artifacts are unchanged.",
+                    type(exc).__name__,
+                )
+
         summary = {
             "status": "completed",
             "active_endpoint": chat_backend.active_endpoint,
