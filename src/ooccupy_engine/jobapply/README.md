@@ -112,6 +112,58 @@ Before using it, ensure `sql/migrations/008_application_attempt_ledger.sql` has 
 
 The ATS allowlist is an explicit owner policy decision, not a claim of permission. Review the employer and platform Terms of Service. Automated applications can cause account bans, account restrictions, spam flags, or legal/contractual issues. Datacenter IPs (GitHub runners, Colab, Kaggle) are more likely to trigger security checks; the correct result is `NEEDS_HUMAN`, not evasion.
 
+### Telegram notifications for human review
+
+The agent sends one batched Telegram message after it has written its per-job kit/brief for each `NEEDS_REVIEW` agent-triage decision (the current agent's human-review equivalent; it does not rename or alter the saved decision). The ATS submitter sends one batched message after the run has recorded its `NEEDS_HUMAN` reports, including CAPTCHA, login wall, bot defense, protected/sensitive question, unknown required field, and fail-closed database/capacity checks. Multiple jobs are grouped into one Telegram message where the configured message limit allows; longer batches are split into Telegram-safe chunks. Notification failure is fail-soft and never changes the queue or submit outcome.
+
+Add these GitHub Actions repository secrets (or equivalent environment variables for local runs):
+
+```bash
+export TELEGRAM_BOT_TOKEN="<bot-token>"
+export TELEGRAM_CHAT_ID="<chat-or-user-id>"
+```
+
+`TELEGRAM_WEBHOOK_SECRET` is not used because this feature deliberately has no inbound webhook/reply endpoint. A Telegram reply cannot mark a job applied, change a tracker status, or trigger a submission. Use the existing authenticated `jobapply mark` command after independently confirming an application.
+
+Configuration lives in `src/ooccupy_engine/configs/configuration.ini`:
+
+```ini
+[jobapply.notify.telegram]
+enabled = true
+parse_mode = none
+max_message_chars = 3800
+title_max_chars = 180
+company_max_chars = 140
+reason_max_chars = 500
+application_url_max_chars = 900
+job_id_max_chars = 180
+artifact_path_max_chars = 500
+cover_letter_inline_max_chars = 600
+cover_letter_preview_chars = 300
+http_timeout_sec = 10.0
+```
+
+The bot token and chat ID are never stored in INI/YAML or logged; the notifier reads them only from `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. When a cover letter is longer than `cover_letter_inline_max_chars`, Telegram includes the first `cover_letter_preview_chars` characters and the local paths to the full text and job brief. Those paths are available in the uploaded GitHub Actions artifact, not public links. The default `parse_mode = none` avoids interpreting untrusted job titles, questions, URLs, or generated text as markup; `HTML` and `MarkdownV2` are also supported if explicitly configured.
+
+Example notification:
+
+```text
+OOccupy NEEDS_HUMAN review queue (1 job(s))
+
+[1] NEEDS_HUMAN
+Job: Senior Machine Learning Engineer
+Company: Example Robotics
+Reason: reCAPTCHA detected
+Match score: 94/100
+Agent confidence: 0.93
+Application URL: https://boards.greenhouse.io/example/jobs/12345
+Job ID: job-12345
+Cover letter preview:
+I am interested in the role because my experience building reliable ML systems...
+Full cover letter file: artifacts/jobapply/agent_kits/001-senior-machine-learning-engineer.txt
+Full brief: artifacts/jobapply/agent_kits/001-senior-machine-learning-engineer.md
+```
+
 ### Command 4 — `mark` (Record a Job After You Apply or Skip)
 ```bash
 # After submitting an application manually
