@@ -176,7 +176,7 @@ async def _run(
             cli_submit=cli_submit,
             resume_file=resume,
             max_jobs=max_jobs,
-            executable_path="/usr/bin/chromium",
+            executable_path=None,
             route_setup=_route_setup(str(kit.get("application_url") or kit.get("job_url")), body, events, navigations),
             allow_fixture_host=True,
         )
