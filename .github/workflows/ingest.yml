@@ -122,8 +122,6 @@ jobs:
           AI_TIMEOUT_MS:         ${{ vars.AI_TIMEOUT_MS }}
           DIGEST_AI_LIMIT:       ${{ vars.DIGEST_AI_LIMIT }}
           DIGEST_AI_CONCURRENCY: ${{ vars.DIGEST_AI_CONCURRENCY }}
-          TELEGRAM_BOT_TOKEN:    ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID:      ${{ secrets.TELEGRAM_CHAT_ID }}
           FRONTEND_URL:          ${{ vars.FRONTEND_URL }}
         run: |
           if [[ -z "${NEON_API_KEY:-}" || -z "${NEON_PROJECT_ID:-}" ]]; then
@@ -204,8 +202,6 @@ jobs:
           AI_TIMEOUT_MS:         ${{ vars.AI_TIMEOUT_MS }}
           DIGEST_AI_LIMIT:       ${{ vars.DIGEST_AI_LIMIT }}
           DIGEST_AI_CONCURRENCY: ${{ vars.DIGEST_AI_CONCURRENCY }}
-          TELEGRAM_BOT_TOKEN:    ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID:      ${{ secrets.TELEGRAM_CHAT_ID }}
           FRONTEND_URL:          ${{ vars.FRONTEND_URL }}
         run: |
           if [[ -z "${NEON_API_KEY:-}" || -z "${NEON_PROJECT_ID:-}" ]]; then
@@ -519,6 +515,8 @@ jobs:
           XAI_API_KEY:          ${{ secrets.XAI_API_KEY }}
           XAI_MODEL:            ${{ vars.XAI_MODEL || 'grok-4.7' }}
           AI_PROVIDER_ORDER:    ${{ vars.AI_PROVIDER_ORDER || 'gemini,openrouter,xai,ollama' }}
+          TELEGRAM_BOT_TOKEN:   ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:    ${{ secrets.TELEGRAM_CHAT_ID }}
           LOG_LEVEL:            ${{ vars.LOG_LEVEL || 'INFO' }}
           OCCUPY_ARTIFACTS_DIR: artifacts
           JOBAPPLY_MIN_SCORE:   ${{ vars.JOBAPPLY_MIN_SCORE || '60' }}
@@ -564,6 +562,8 @@ jobs:
       JOBAPPLY_PROFILE: config/candidate_profile.yaml
       DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.NEON_DATABASE_URL }}
       JOBAPPLY_CV_URL: ${{ secrets.JOBAPPLY_CV_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       APPLICATION_KIT_INPUT: ${{ inputs.application_kit }}
     steps:
       - name: Checkout
