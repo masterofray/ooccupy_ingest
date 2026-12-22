@@ -115,3 +115,27 @@ Yes. Simply leave `GMAIL_APP_PASSWORD` / `SMTP_PASSWORD` unset—the notifier lo
 
 **Q: Does `agentic` work with both GPU and CPU Ollama servers?**  
 Yes. It communicates solely via HTTP (`/api/tags` and `/api/chat`), so it does not care whether your notebook runs on a T4 GPU or CPU.
+
+## Notebook gateway API compatibility
+
+The Colab/Kaggle notebook publishes the **gateway root URL** as `OLLAMA_BASE_URL`.
+Do not append `/api/chat`, `/api/tags`, or `/v1` to that environment value:
+`OllamaClient` appends the native Ollama routes itself and authenticates with
+`Authorization: Bearer $OLLAMA_API_KEY`. The application continues to use the
+native `POST /api/chat` endpoint, preserving Ollama's native `options`, `top_k`,
+`num_predict`, repeat-penalty and JSON-format behavior. The URL/path contract has
+not changed.
+
+Each agentic chat call now sends an `X-OOccupy-Task` HTTP header. The notebook
+gateway consumes this header and removes its internal task metadata before
+forwarding the request to Ollama, then selects the matching system guidance and
+sampler preset. Raw Ollama endpoints safely ignore the custom header. Supported values
+are `fit_assessment`, `cover_letter`, `screening_qa`, `custom_qa`, and
+`quality_review` (alongside notebook-only `job_extraction` and `job_summary`).
+
+Frequency and presence penalties are exposed by the notebook's optional
+OpenAI-compatible `POST /v1/chat/completions` route. The production `OllamaClient`
+does **not** switch to that route: those penalties are not silently emulated on
+the native `/api/chat` path. Existing per-call temperature and token settings
+remain authoritative; the gateway fills only missing native sampler options
+from the selected task preset.
