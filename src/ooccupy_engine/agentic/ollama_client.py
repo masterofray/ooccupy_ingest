@@ -10,7 +10,7 @@ __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-12-18"
-__modified__   = "2026-12-18"
+__modified__   = "2026-12-21"
 
 """Resilient async Ollama client powered by ``asyncio`` and ``httpx``.
 
@@ -44,6 +44,15 @@ from ..configs.jobapplyconf import (
 from .notifier import EmailNotifier
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_SUPPORTED_OCCUPY_TASKS = frozenset({
+    "job_extraction",
+    "fit_assessment",
+    "cover_letter",
+    "job_summary",
+    "screening_qa",
+    "custom_qa",
+    "quality_review",
+})
 
 
 class OllamaAllEndpointsFailedError(RuntimeError):
@@ -238,8 +247,23 @@ class OllamaClient:
         json_mode: bool = False,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        task: str | None = None,
     ) -> str:
-        """Send a chat completion with retry + endpoint failover + model failover."""
+        """Send a native Ollama chat completion with retry and failover.
+
+        ``task`` is optional OOCCupy gateway metadata. When present, the
+        authenticated notebook gateway uses the ``X-OOccupy-Task`` request
+        header to select the matching task prompt and sampler preset. The
+        gateway consumes this header; it is never added to the Ollama payload.
+
+        The endpoint remains the native ``/api/chat`` route: this preserves
+        Ollama options such as ``top_k`` and its native JSON format contract.
+        """
+        if task is not None and task not in _SUPPORTED_OCCUPY_TASKS:
+            raise ValueError(
+                f"Unsupported OOCCupy task {task!r}; expected one of "
+                f"{', '.join(sorted(_SUPPORTED_OCCUPY_TASKS))}."
+            )
         client = self._get_client()
         temp = self.cfg.temperature if temperature is None else temperature
         num_predict = self.cfg.max_tokens if max_tokens is None else max_tokens
@@ -272,10 +296,14 @@ class OllamaClient:
                     started = time.monotonic()
                     try:
                         logger.debug(
-                            "POST %s (model=%s, attempt=%d/%d, json_mode=%s).",
-                            url, model, attempt, self.cfg.max_retries, json_mode,
+                            "POST %s (model=%s, task=%s, attempt=%d/%d, json_mode=%s).",
+                            url, model, task or "default", attempt, self.cfg.max_retries, json_mode,
                         )
-                        resp = await client.post(url, headers=self._headers(), json=payload)
+                        request_headers = self._headers()
+                        if task is not None:
+                            # Custom header is ignored by raw Ollama and consumed by the notebook gateway.
+                            request_headers["X-OOccupy-Task"] = task
+                        resp = await client.post(url, headers=request_headers, json=payload)
                         latency_ms = int((time.monotonic() - started) * 1000)
 
                         # Model missing (HTTP 404) -> skip retries, failover to next model
