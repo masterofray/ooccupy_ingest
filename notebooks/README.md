@@ -113,3 +113,67 @@ No. Secrets are read strictly in memory from Colab/Kaggle Secrets, and logs stay
 
 **Q: How long can a free session stay alive?**  
 Colab and Kaggle enforce idle and max-runtime limits (typically up to ~12 hours max depending on tier/load). Cell 6 sends you a warning email after `MAX_SESSION_WARN_HOURS` (default `10.0` hours) so you know when to restart.
+
+## **OOCCupy Agentic Notebook**
+
+### **1. New tunnel priority**
+
+#### **01 ngrok**
+Primary provider · NGROK_AUTHTOKEN
+Supports reserved domains for persistent URLs.&#x20;
+[image](https://www.google.com/s2/favicons?domain=https://ngrok.com\&sz=32)
+ngrok documentation+1
+Primary
+
+#### **02 zrok v2**
+Secondary provider · ZROK2_ENABLE_TOKEN
+Supports persistent named public shares.&#x20;
+[image](https://www.google.com/s2/favicons?domain=https://netfoundry.io\&sz=32)
+NetFoundry Documentation+1
+Secondary
+
+#### **03 Cloudflare Quick Tunnel**
+Fallback · No account token required
+Temporary hostname, used only when the first two providers fail.&#x20;
+[image](https://www.google.com/s2/favicons?domain=https://developers.cloudflare.com\&sz=32)
+Cloudflare Docs
+Fallback
+
+### **2. Colab Secrets you need to configure**
+I've put the exact variable names and instructions inside the notebook.
+| Secret name            | Purpose                                 |
+| ---------------------- | --------------------------------------- |
+| `NGROK_AUTHTOKEN`      | ngrok authentication                    |
+| `ZROK2_ENABLE_TOKEN`   | zrok v2 environment authentication      |
+| `OLLAMA_GATEWAY_TOKEN` | Protects the API gateway                |
+| `GH_VARIABLE_TOKEN`    | Optional GitHub Actions variable update |
+You do not need to add these values to Python code. The notebook retrieves them through Colab Secrets or Kaggle Secrets.
+There are also two optional settings in the notebook, which are **not secrets**:
+```
+NGROK_RESERVED_DOMAIN = ""ZROK_RESERVED_NAME = ""
+```
+These let you configure persistent addresses.
+One important distinction: ordinary ngrok and ephemeral zrok URLs can still change when a session is recreated. To retain the same URL, configure a reserved ngrok domain or zrok name.
+
+### **3. More beginner-friendly Markdown**
+I added detailed explanations covering:
+- How to obtain and configure both tunnel credentials.
+- How to enable notebook access to Colab Secrets.
+- How tunnel selection and failover work.
+- How to configure persistent addresses.
+- How to copy the correct API address into OOCCupy.
+- How authentication works.
+- Common errors and troubleshooting.
+- How to stop the notebook service safely.
+- How to update the GitHub Actions variable.
+
+The important API contract remains unchanged:
+```
+OLLAMA_BASE_URL=https://your-current-public-url
+OLLAMA_API_KEY=your-gateway-token
+OLLAMA_MODEL=qwen3:8b
+```
+Your Python client still uses `/api/chat`. No changes to `src/ooccupy_engine/agentic` are necessary.
+
+### **4. Cofiguration**
+Configure both `NGROK_AUTHTOKEN` and `ZROK2_ENABLE_TOKEN` in Colab Secrets, then reserve a zrok name or ngrok domain. That gives OOCCupy a much more predictable endpoint than relying on temporary tunnel URLs.
