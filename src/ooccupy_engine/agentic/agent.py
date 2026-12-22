@@ -10,10 +10,10 @@ __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-12-18"
-__modified__   = "2026-12-18"
+__modified__   = "2026-12-21"
 
-"""Advanced Agentic AI evaluator & application-kit builder for OOccupy.
-
+"""
+Advanced Agentic AI evaluator & application-kit builder for OOccupy.
 Workflow per job posting:
   1. ``check_blockers``        — deterministic pre-LLM filter (invalid URL,
                                  blocked domain, already tracked, excluded title,
@@ -29,35 +29,38 @@ Workflow per job posting:
 Note: Never auto-submits to third-party portals that prohibit automation.
 """
 
-import json
 import re
+import json
+from typing          import Any
+from pathlib         import Path
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from datetime        import UTC, datetime
+from typing          import TYPE_CHECKING
+from dataclasses     import asdict, dataclass
 
-from ..configs import logger
+from .notifier       import EmailNotifier
+from .ollama_client  import (OllamaAllEndpointsFailedError, 
+                             OllamaClient)
+
+from ..configs       import logger
 from ..configs.jobapplyconf import (
     ApplicationConfig,
-    COVER_LETTER_SYSTEM_PROMPT,
     OllamaAgentConfig,
     SLUG_MAX_LENGTH,
-    DEFAULT_AGENT_SCREENING_QA_TEMPERATURE,
-    DEFAULT_AGENT_SCREENING_QA_MAX_TOKENS,
-    DEFAULT_AGENT_CUSTOM_QA_TEMPERATURE,
+    COVER_LETTER_SYSTEM_PROMPT,
     DEFAULT_AGENT_CUSTOM_QA_MAX_TOKENS,
-    DEFAULT_AGENT_COVER_LETTER_TEMPERATURE,
-    DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS,
-    DEFAULT_AGENT_PROFILE_CONTEXT_CHARS,
-    DEFAULT_AGENT_SCREENING_DESCRIPTION_CHARS,
-    DEFAULT_AGENT_CUSTOM_DESCRIPTION_CHARS,
-    DEFAULT_AGENT_JOB_DESCRIPTION_CHARS,
-    DEFAULT_AGENT_SCREENING_STRENGTHS_LIMIT,
     DEFAULT_AGENT_SCREENING_GAPS_LIMIT,
+    DEFAULT_AGENT_CUSTOM_QA_TEMPERATURE,
+    DEFAULT_AGENT_JOB_DESCRIPTION_CHARS,
+    DEFAULT_AGENT_PROFILE_CONTEXT_CHARS,
     DEFAULT_AGENT_SECONDARY_SKILLS_LIMIT,
-)
-from typing import TYPE_CHECKING
+    DEFAULT_AGENT_SCREENING_QA_MAX_TOKENS,
+    DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS,
+    DEFAULT_AGENT_SCREENING_QA_TEMPERATURE,
+    DEFAULT_AGENT_COVER_LETTER_TEMPERATURE,
+    DEFAULT_AGENT_CUSTOM_DESCRIPTION_CHARS,
+    DEFAULT_AGENT_SCREENING_STRENGTHS_LIMIT,
+    DEFAULT_AGENT_SCREENING_DESCRIPTION_CHARS)
 
 if TYPE_CHECKING:
     from ..jobapply.tracking import ApplicationTracker
@@ -83,10 +86,7 @@ def _load_jobapply_helpers():
         _extract_description,
         _extract_items,
         _score,
-        _string_field,
-    )
-from .notifier import EmailNotifier
-from .ollama_client import OllamaAllEndpointsFailedError, OllamaClient
+        _string_field)
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -349,6 +349,7 @@ Rules:
                 json_mode=True,
                 temperature=DEFAULT_AGENT_SCREENING_QA_TEMPERATURE,
                 max_tokens=DEFAULT_AGENT_SCREENING_QA_MAX_TOKENS,
+                task="screening_qa",
             )
             parsed = _extract_json_object(raw)
             if not parsed:
@@ -385,6 +386,7 @@ Rules:
                 json_mode=False,
                 temperature=DEFAULT_AGENT_CUSTOM_QA_TEMPERATURE,
                 max_tokens=DEFAULT_AGENT_CUSTOM_QA_MAX_TOKENS,
+                task="custom_qa",
             )
             return str(raw or "").strip()
         except Exception as exc:
@@ -458,6 +460,7 @@ Rules:
                 self.FIT_SYSTEM_PROMPT,
                 eval_prompt,
                 json_mode=True,
+                task="fit_assessment",
             )
             parsed = _extract_json_object(raw_eval)
             if not parsed:
@@ -551,6 +554,7 @@ Rules:
                     json_mode=False,
                     temperature=DEFAULT_AGENT_COVER_LETTER_TEMPERATURE,
                     max_tokens=DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS,
+                    task="cover_letter",
                 )
             except Exception as exc:
                 logger.warning("Cover letter generation failed for '%s': %s", title, exc)
