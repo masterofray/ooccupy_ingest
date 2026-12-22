@@ -10,7 +10,7 @@ __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-12-18"
-__modified__   = "2026-12-18"
+__modified__   = "2026-12-21"
 
 """Optional LangGraph workflow adapter for OOccupy Agentic AI.
 
@@ -192,7 +192,12 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
             f"Description:\n```\n{state['description'] or '(no description)'}\n```"
         )
         try:
-            raw = await agent.ollama.chat(agent.FIT_SYSTEM_PROMPT, eval_prompt, json_mode=True)
+            raw = await agent.ollama.chat(
+                agent.FIT_SYSTEM_PROMPT,
+                eval_prompt,
+                json_mode=True,
+                task="fit_assessment",
+            )
             parsed = _extract_json_object(raw)
         except OllamaAllEndpointsFailedError as exc:
             logger.error("[graph:fit_eval] All Ollama endpoints failed for '%s': %s", state["title"], exc)
@@ -276,6 +281,7 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
                 json_mode=False,
                 temperature=DEFAULT_AGENT_COVER_LETTER_TEMPERATURE,
                 max_tokens=DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS,
+                task="cover_letter",
             )
             logger.debug("[graph:draft_cover] rev=%d (%d chars) for '%s'", rev + 1, len(draft), state["title"])
         except Exception as exc:
@@ -310,6 +316,7 @@ def _make_nodes(agent: JobApplyAgent, app_cfg: ApplicationConfig, agent_cfg: Oll
                 json_mode=True,
                 temperature=DEFAULT_AGENT_QUALITY_TEMPERATURE,
                 max_tokens=DEFAULT_AGENT_QUALITY_MAX_TOKENS,
+                task="quality_review",
             )
             parsed = _extract_json_object(raw)
             passed = bool(parsed.get("passed", True))
