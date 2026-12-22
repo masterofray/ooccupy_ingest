@@ -14,8 +14,9 @@ __modified__   = "2026-12-19"
 
 """Integration helpers for wiring the CAPTCHA cascade into browser_fill."""
 
-from typing import Any
 from dataclasses import dataclass, field
+from typing import Any
+
 from ..configs import logger
 from .captcha_errors import CaptchaErrorCode
 from .captcha_orchestrator import CaptchaOrchestrator
