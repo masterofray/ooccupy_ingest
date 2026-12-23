@@ -41,7 +41,9 @@ __all__ = ["RssJsonScraper",
            "_rss_published",
            "_extract_company_from_title",
            "_parse_hn_jobs",
-           "_parse_with_field_map"]
+           "_parse_with_field_map",
+           "PlaywrightScraper",
+           "BrowserNeedsHumanError"]
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "RssJsonScraper":           (".rss_json", "RssJsonScraper"),
@@ -62,6 +64,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "_extract_company_from_title": (".rss_json", "_extract_company_from_title"),
     "_parse_hn_jobs":              (".rss_json", "_parse_hn_jobs"),
     "_parse_with_field_map":       (".rss_json", "_parse_with_field_map"),
+    "PlaywrightScraper":           (".playwright_browser", "PlaywrightScraper"),
+    "BrowserNeedsHumanError":      (".playwright_browser", "BrowserNeedsHumanError"),
     }
 
 
