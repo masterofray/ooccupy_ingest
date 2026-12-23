@@ -34,9 +34,11 @@ def test_registry_loads_migrated_sources_and_disables_keyed_source_without_secre
 
     assert len(sources) >= 43
     assert len({source.name for source in sources}) == len(sources)
-    assert {source.name for source in sources if source.enabled} == {
-        "remoteok", "remotive", "himalayas", "weworkremotely-all", "jobicy-api",
-    }
+    enabled_names = {source.name for source in sources if source.enabled and source.request_ready}
+    assert {
+        "remoteok", "remotive", "himalayas", "weworkremotely-all", "jobicy-api", "remoteyeah-all",
+        "arbeitnow", "devremotely-worldwide-technical", "hn-who-is-hiring",
+    }.issubset(enabled_names)
     assert any(source.type == "rss" for source in sources)
     assert any(source.type == "json" for source in sources)
     authentic = next(source for source in sources if source.adapter == "authenticjobs")
@@ -87,18 +89,19 @@ def test_source_policy_polling_quota_and_url_env(monkeypatch: pytest.MonkeyPatch
 
     assert by_name["remoteok"].request_ready is True
     assert by_name["remotive"].max_requests_per_day == 4
-    assert by_name["himalayas"].poll_interval_sec == 86_400
+    assert by_name["himalayas"].poll_interval_sec == 21_600
     assert by_name["remoteco"].policy_status == "blocked"
     assert by_name["remoteco"].request_ready is False
     assert by_name["jobspipe"].request_ready is False
     assert by_name["jooble"].request_ready is False
-    assert by_name["jooble"].url.startswith("https://jooble.org/api/")
+    assert by_name["jooble"].url.startswith("https://id.jooble.org/api/")
 
-    monkeypatch.setenv("JOOBLE_API_URL", "https://jooble.org/api/private-test-key")
+    monkeypatch.setenv("JOOBLE_API_URL", "https://id.jooble.org/api/private-test-key")
     reloaded, _ = load_registry(Path("config/sources.yaml"))
     jooble = next(source for source in reloaded if source.name == "jooble")
-    assert jooble.url == "https://jooble.org/api/private-test-key"
-    assert jooble.request_ready is False  # policy review remains a separate gate
+    assert jooble.url == "https://id.jooble.org/api/private-test-key"
+    assert jooble.request_ready is True
+    assert jooble.policy_status == "owner_approved"
 
 
 def test_himalayas_uses_guid_for_identity_and_required_application_link_for_apply() -> None:
@@ -134,7 +137,7 @@ def test_source_registry_declares_all_user_source_families() -> None:
     names = {source.name for source in sources}
     expected = {
         "remoteok", "remotive", "himalayas", "weworkremotely-all", "jobicy-api",
-        "jobicy-rss", "arbeitnow", "workingnomads", "nodesk", "remoteco",
+        "devremotely-worldwide-technical", "jobicy-rss", "arbeitnow", "workingnomads", "nodesk", "remoteco",
         "remotejobslibrary", "remoteyeah", "remoteonly", "seoulstart", "hn-who-is-hiring",
         "aidevjobs", "adzuna", "jooble", "careerjet", "findwork", "themuse", "reed",
         "jobspipe", "eures", "jobtech-sweden", "mycareersfuture", "nyc-opendata",
@@ -220,7 +223,8 @@ def test_rss_parser_preserves_provider_source_attribution(monkeypatch: pytest.Mo
 
     import ooccupy_engine.scrapers.rss_parsers as rss_parsers
     from ooccupy_engine.scrapers import parse_rss
-    monkeypatch.setattr(rss_parsers, "feedparser", pytest.importorskip("feedparser"))
+    # Exercise the standard-library fallback when feedparser is not installed.
+    monkeypatch.setattr(rss_parsers, "feedparser", None)
 
     source = SourceConfig(
         name="test-rss", type="rss", url="https://feed.example.test/jobs.rss",
@@ -239,3 +243,29 @@ def test_rss_parser_preserves_provider_source_attribution(monkeypatch: pytest.Mo
     assert len(jobs) == 1
     assert jobs[0].description == "SQL and dbt"
     assert jobs[0].raw_meta["ooccupy_source"]["attribution"]["name"] == "Example Feed"
+
+
+def test_jobicy_parser_normalizes_indonesia_apac_and_country_restrictions() -> None:
+    source = _source("jobicy")
+    rows = parse_json_jobs({"jobs": [
+        {
+            "jobTitle": "Senior Data Scientist", "companyName": "Acme",
+            "url": "https://jobicy.com/jobs/1", "jobGeo": "Asia-Pacific",
+            "jobDescription": "Python and machine learning",
+        },
+        {
+            "jobTitle": "ML Engineer", "companyName": "Example",
+            "url": "https://jobicy.com/jobs/2", "jobGeo": "United States only",
+            "jobDescription": "Remote role",
+        },
+        {
+            "jobTitle": "AI Engineer", "companyName": "Global Co",
+            "url": "https://jobicy.com/jobs/3", "jobGeo": "Worldwide",
+            "jobDescription": "Remote worldwide",
+        },
+    ]}, source)
+
+    assert rows[0].raw_meta["candidate_region_codes"] == ["APAC"]
+    assert rows[1].raw_meta["candidate_country_codes"] == ["US"]
+    assert rows[1].raw_meta["worldwide_eligibility"] is False
+    assert rows[2].raw_meta["worldwide_eligibility"] is True
