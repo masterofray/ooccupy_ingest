@@ -105,6 +105,7 @@ async def test_agent_needs_review_notifies_after_brief_is_written(
         ) -> AgentDecision:
             return _decision()
 
+    monkeypatch.setenv("OLLAMA_AGENT_ENABLED", "true")
     monkeypatch.setattr(agent_module, "OllamaClient", FakeOllamaClient)
     monkeypatch.setattr(agent_module, "JobApplyAgent", FakeAgent)
     monkeypatch.setattr(TelegramNotifier, "send_needs_human_batch", capture_batch)
@@ -129,3 +130,127 @@ async def test_agent_needs_review_notifies_after_brief_is_written(
     assert calls[0][0]["reason"] == "confidence_below_agent_threshold"
     brief_path = Path(str(calls[0][0]["brief_file"]))
     assert brief_path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_agent_chat_backend_fails_over_to_cloud_after_midrun_local_disconnect() -> None:
+    from types import SimpleNamespace
+    from ooccupy_engine.agentic.agent import AgentChatBackend
+    from ooccupy_engine.agentic.ollama_client import OllamaAllEndpointsFailedError
+
+    class BrokenLocal:
+        active_endpoint = "https://vllm.example.test"
+        active_model = "qwen3-vllm"
+
+        async def chat(self, *_args, **_kwargs):
+            raise OllamaAllEndpointsFailedError("gateway timeout")
+
+    class Cloud:
+        providers = ("gemini", "openrouter")
+        def __init__(self):
+            self.calls = []
+
+        async def generate(self, user_prompt, *, system_prompt=None):
+            self.calls.append((user_prompt, system_prompt))
+            return SimpleNamespace(content='{"fit_score": 90}', provider="gemini", model="gemini-flash")
+
+    cloud = Cloud()
+    backend = AgentChatBackend(BrokenLocal(), cloud)
+    output = await backend.chat("strict JSON", "evaluate this job", json_mode=True, task="fit_assessment")
+
+    assert output == '{"fit_score": 90}'
+    assert backend.primary is None
+    assert backend.active_endpoint == "gemini"
+    assert backend.active_model == "gemini/gemini-flash"
+    assert cloud.calls[0][0] == "evaluate this job"
+    assert "valid JSON object only" in cloud.calls[0][1]
+
+
+@pytest.mark.asyncio
+async def test_agent_chat_backend_prefers_healthy_local_vllm_without_calling_cloud() -> None:
+    from ooccupy_engine.agentic.agent import AgentChatBackend
+
+    class Local:
+        active_endpoint = "https://vllm.example.test"
+        active_model = "qwen3-vllm"
+        async def chat(self, system, user, **kwargs):
+            assert kwargs["task"] == "cover_letter"
+            return "local result"
+
+    class Cloud:
+        providers = ("gemini",)
+        async def generate(self, *_args, **_kwargs):
+            raise AssertionError("cloud should not be called while local succeeds")
+
+    backend = AgentChatBackend(Local(), Cloud())
+    assert await backend.chat("system", "user", task="cover_letter") == "local result"
+    assert backend.active_model == "qwen3-vllm"
+
+
+@pytest.mark.asyncio
+async def test_agent_pipeline_runs_cloud_only_when_vllm_endpoint_is_not_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from ooccupy_engine.agentic import agent as agent_module
+    from ooccupy_engine.configs.jobapplyconf import load_config
+
+    for name in ("OLLAMA_BASE_URL", "COLAB_API_URL", "KAGGLE_API_URL", "OLLAMA_FALLBACK_URLS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OLLAMA_AGENT_ENABLED", "false")
+
+    class NoLocalClient:
+        endpoints: tuple[str, ...] = ()
+
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "NoLocalClient":
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def wait_for_ready(self) -> tuple[bool, str]:
+            raise AssertionError("cloud-only mode must not wait for a missing vLLM endpoint")
+
+        async def health_check(self) -> tuple[bool, str]:
+            raise AssertionError("cloud-only mode must not probe a missing vLLM endpoint")
+
+    class CloudGenerator:
+        providers = ("gemini", "openrouter")
+
+        async def generate(self, _prompt: str, *, system_prompt: str | None = None):
+            return SimpleNamespace(content='{"fit_score": 91}', provider="gemini", model="gemini-3.8-flash")
+
+    class CloudOnlyAgent:
+        def __init__(self, _app_config: object, _agent_config: object, *, ollama: object, **_kwargs: object) -> None:
+            self.backend = ollama
+
+        async def evaluate_job(self, _item: object, *, known_ids: set[str], generate_cover_letter: bool):
+            await self.backend.chat("JSON evaluation", "evaluate this job", json_mode=True, task="fit_assessment")
+            return replace(_decision(), decision="APPLY_READY", confidence=0.96)
+
+    monkeypatch.setattr(agent_module, "OllamaClient", NoLocalClient)
+    monkeypatch.setattr(agent_module, "JobApplyAgent", CloudOnlyAgent)
+    monkeypatch.setattr("ooccupy_engine.jobapply.coverletter.make_generator", lambda **_kwargs: CloudGenerator())
+
+    app_config = load_config(
+        profile={"target_titles": ["Senior Data Engineer"]},
+        output_dir=tmp_path,
+        resume_url="https://example.invalid/cv.pdf",
+    )
+    agent_config = load_ollama_agent_config(max_jobs=1)
+    summary = await agent_module.run_agent_pipeline(
+        {"jobs": [{"job_id": "cloud-only-job", "title": "Senior Data Engineer"}]},
+        app_config,
+        agent_config,
+        generate_cover_letters=False,
+        wait_for_api=True,
+    )
+
+    assert summary["status"] == "completed"
+    assert summary["processed"] == 1
+    assert summary["active_endpoint"] == "gemini"
+    assert summary["active_model"] == "gemini/gemini-3.8-flash"
