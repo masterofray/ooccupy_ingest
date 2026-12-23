@@ -7,6 +7,9 @@
   # Register the 2-hour scheduled task:
   powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 -ColabUrl "https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID"
 
+  for the example:
+  https://colab.research.google.com/drive/1m5F7HMfB241a8OXF4ElwDND4-CVF1Njh
+
 .EXAMPLE
   # Test the task immediately:
   powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 -RunNow
@@ -21,7 +24,7 @@ param(
     [string]$Distro        = "Ubuntu-24.04",
     [string]$WslUser       = "",
     [string]$ScriptPathWsl = "",
-    [string]$ColabUrl      = "https://colab.research.google.com/drive/REPLACE_WITH_YOUR_NOTEBOOK_ID",
+    [string]$ColabUrl      = "https://colab.research.google.com/drive/1m5F7HMfB241a8OXF4ElwDND4-CVF1Njh",
     [int]$IntervalHours    = 2,
     [switch]$RunNow,
     [switch]$Unregister
@@ -72,7 +75,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # 3. Build Windows Task Scheduler action & triggers
 # Note: wsl.exe automatically starts the distro if it is stopped or asleep!
-$WslArgs = "-d $Distro -- env COLAB_URL='$ColabUrl' bash '$ScriptPathWsl'"
+$WslArgs = "-d $Distro -- env COLAB_NOTEBOOK_FILE='ooccupy_agentic_vllm.ipynb' COLAB_URL='$ColabUrl' bash '$ScriptPathWsl'"
 $Action = New-ScheduledTaskAction -Execute "wsl.exe" -Argument $WslArgs
 
 # Trigger: start 2 minutes from now and repeat every $IntervalHours hours indefinitely

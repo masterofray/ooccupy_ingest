@@ -1,6 +1,6 @@
 # OOccupy Agentic AI — Complete User Guide
 
-The `agentic/` package adds a smart, multi-step AI evaluator and application-kit builder on top of `jobapply`. It is designed to run with **free Ollama models** hosted on Google Colab or Kaggle, with built-in failover, automatic waiting/polling, optional LangGraph orchestration, and email alerts.
+The `agentic/` package adds a multi-step AI evaluator and application-kit builder on top of `jobapply`. It prefers the configured Ollama server on Google Colab/Kaggle when healthy, and falls back to the configured Gemini → OpenRouter → xAI provider chain when the tunneled endpoint is unavailable, unauthorized, or missing its configured model. It includes optional LangGraph orchestration and email alerts.
 
 ---
 
@@ -23,8 +23,8 @@ For each job in `digest.json` (up to `max_jobs_per_run`), the agent performs the
 
 1. **Blocker Check (`check_blockers`) — fast Python rules, no AI call**
    - Rejects invalid URLs, blocked domains (`linkedin.com`), jobs already in `application_tracker.json`, titles in `excluded_titles` (like Sales or Help Desk), and strict location mismatches (e.g., `"US only"` when your profile is `remote_only` from Indonesia).
-2. **Fit Evaluation (`evaluate_fit`) — Ollama JSON scoring**
-   - Sends your summarized `candidate_profile.yaml` and the job posting to Ollama.
+2. **Fit Evaluation (`evaluate_fit`) — configured provider JSON scoring**
+   - Sends your summarized `candidate_profile.yaml` and the job posting to the active configured LLM provider. The posting is untrusted data and cannot choose tools, browser actions, or URLs.
    - Gets back structured JSON: `fit_score` (0–100), `confidence` (0.0–1.0), `should_apply`, `location_ok`, `visa_ok`, `strengths`, `gaps`, `short_pitch`, and `reasoning`.
    - Labels the job as **`APPLY_READY`**, **`NEEDS_REVIEW`**, or **`SKIP`**.
 3. **Cover Letter Drafting (`draft_cover_letter`)**
@@ -43,6 +43,11 @@ export JOBAPPLY_CV_URL="https://arydatalabs.pages.dev/files/aryanto-cv.pdf"
 export JOBAPPLY_PROFILE="config/candidate_profile.yaml"
 export OLLAMA_BASE_URL="https://your-colab-tunnel.trycloudflare.com"
 export OLLAMA_MODEL="qwen2.5:7b-instruct"
+# Optional cloud failover when the Ollama endpoint/model is unhealthy
+export GEMINI_API_KEY="<set-in-secret-store>"
+export OPENROUTER_API_KEY="<set-in-secret-store>"
+export XAI_API_KEY="<set-in-secret-store>"
+export AI_PROVIDER_ORDER="gemini,openrouter,xai,ollama"
 
 # Optional backup tunnel (used automatically if primary Colab link dies)
 export OLLAMA_FALLBACK_URLS="https://your-kaggle-tunnel.trycloudflare.com"
@@ -65,6 +70,8 @@ pip install langgraph
 Then call `run_langgraph_or_fallback(...)` from `ooccupy_engine.agentic`. If `langgraph` is **not** installed, it automatically runs the exact same self-critique loop using pure Python.
 
 ---
+
+The agent only writes review kits; it never controls the browser. The separate `jobapply fill` submitter has three opt-ins and ATS allowlist gates. CAPTCHAs, login walls, bot defenses, protected/sensitive prompts, and unknown required questions are `NEEDS_HUMAN`; there is no solver, stealth, or bypass.
 
 ## 4. Output Files
 
@@ -90,7 +97,7 @@ Created inside `artifacts/jobapply/`:
 
 | Problem | Likely Cause | Fix |
 |---|---|---|
-| `status: "skipped", reason: "ollama_unreachable"` | Colab/Kaggle notebook is closed or tunnel URL expired. | Re-run the notebook to get a fresh `trycloudflare.com` URL and update GitHub Variable `OLLAMA_BASE_URL`. |
+| `ollama_unreachable` or configured model missing | Colab/Kaggle notebook closed, tunnel expired, token rejected, or requested model not installed. | Refresh the tunnel URL and the `OLLAMA_API_KEY` secret. The agent falls back to configured cloud providers if available. |
 | `Email alert skipped (SMTP_PASSWORD / GMAIL_APP_PASSWORD not set)` | No email password secret is set. | Add a 16-character Gmail App Password as `GMAIL_APP_PASSWORD` in GitHub/Colab/Kaggle Secrets. |
 | Slow responses or `ReadTimeout` on CPU mode | Free CPU takes 15–40s per job with a 3B model. | Increase `timeout_sec = 240.0` in `configuration.ini` (`[ollama_agent]`) and keep `--limit` around `10–15`. |
 | Too many jobs marked `NEEDS_REVIEW` instead of `APPLY_READY` | Small model gave low confidence (< `0.60`) or returned messy JSON. | Switch to `qwen2.5:7b-instruct` (GPU mode) or lower `OLLAMA_MIN_CONFIDENCE` slightly (e.g., `0.50`). |
@@ -108,3 +115,27 @@ Yes. Simply leave `GMAIL_APP_PASSWORD` / `SMTP_PASSWORD` unset—the notifier lo
 
 **Q: Does `agentic` work with both GPU and CPU Ollama servers?**  
 Yes. It communicates solely via HTTP (`/api/tags` and `/api/chat`), so it does not care whether your notebook runs on a T4 GPU or CPU.
+
+## Notebook gateway API compatibility
+
+The Colab/Kaggle notebook publishes the **gateway root URL** as `OLLAMA_BASE_URL`.
+Do not append `/api/chat`, `/api/tags`, or `/v1` to that environment value:
+`OllamaClient` appends the native Ollama routes itself and authenticates with
+`Authorization: Bearer $OLLAMA_API_KEY`. The application continues to use the
+native `POST /api/chat` endpoint, preserving Ollama's native `options`, `top_k`,
+`num_predict`, repeat-penalty and JSON-format behavior. The URL/path contract has
+not changed.
+
+Each agentic chat call now sends an `X-OOccupy-Task` HTTP header. The notebook
+gateway consumes this header and removes its internal task metadata before
+forwarding the request to Ollama, then selects the matching system guidance and
+sampler preset. Raw Ollama endpoints safely ignore the custom header. Supported values
+are `fit_assessment`, `cover_letter`, `screening_qa`, `custom_qa`, and
+`quality_review` (alongside notebook-only `job_extraction` and `job_summary`).
+
+Frequency and presence penalties are exposed by the notebook's optional
+OpenAI-compatible `POST /v1/chat/completions` route. The production `OllamaClient`
+does **not** switch to that route: those penalties are not silently emulated on
+the native `/api/chat` path. Existing per-call temperature and token settings
+remain authoritative; the gateway fills only missing native sampler options
+from the selected task preset.

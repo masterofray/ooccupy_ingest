@@ -29,6 +29,7 @@ class CandidateProfile:
 
     anchor_skill: str = ""
     target_titles: tuple[str, ...] = ()
+    search_terms: tuple[str, ...] = ()
     primary_skills: tuple[str, ...] = ()
     secondary_skills: tuple[str, ...] = ()
     years_experience: int | None = None
@@ -51,6 +52,7 @@ class CandidateProfile:
         return cls(
             anchor_skill=str(raw.get("anchor_skill") or "").strip(),
             target_titles=string_tuple("target_titles"),
+            search_terms=string_tuple("search_terms"),
             primary_skills=string_tuple("primary_skills"),
             secondary_skills=string_tuple("secondary_skills"),
             years_experience=years_value,
@@ -60,6 +62,51 @@ class CandidateProfile:
             preferences=raw.get("preferences") if isinstance(raw.get("preferences"), dict) else dict(),
             salary_expectation=raw.get("salary_expectation") if isinstance(raw.get("salary_expectation"), dict) else dict(),
         )
+
+
+def candidate_search_terms(profile: CandidateProfile, *, limit: int = 4) -> tuple[str, ...]:
+    """Return a small, profile-derived query set spanning the candidate's role tracks.
+
+    Search terms are explicit candidate preferences, not model-generated text. The
+    selection favors one query per role family so a long Data Scientist list does
+    not crowd out ML engineering, AI/LLM, and data engineering searches.
+    """
+    if limit < 1:
+        return ()
+
+    raw_terms = (*profile.search_terms, *profile.target_titles)
+    unique: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_terms:
+        term = " ".join(str(raw).split())
+        key = _norm(term)
+        if term and key and key not in seen:
+            seen.add(key)
+            unique.append(term)
+
+    families = (
+        ("data_science", ("data scientist", "data science")),
+        ("machine_learning", ("machine learning", "ml engineer", "mlops")),
+        ("ai_llm", ("ai engineer", "agentic", "llm", "generative ai", "genai", "applied scientist")),
+        ("data_engineering", ("data engineer", "analytics engineer")),
+    )
+    selected: list[str] = []
+    selected_keys: set[str] = set()
+    for _, needles in families:
+        match = next((term for term in unique if any(needle in _norm(term) for needle in needles)), None)
+        if match is not None:
+            selected.append(match)
+            selected_keys.add(_norm(match))
+            if len(selected) >= limit:
+                return tuple(selected)
+
+    for term in unique:
+        if _norm(term) not in selected_keys:
+            selected.append(term)
+            selected_keys.add(_norm(term))
+            if len(selected) >= limit:
+                break
+    return tuple(selected)
 
 
 @dataclass(slots=True, frozen=True)

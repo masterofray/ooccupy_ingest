@@ -1,107 +1,75 @@
-# Colab & Kaggle Ollama Notebook — Step-by-Step Guide
+# OOCCupy Agentic vLLM Notebook and Scheduler
 
-This folder contains `ooccupy_ollama_agent_colab_kaggle.ipynb`, a ready-to-run notebook that turns a **free Google Colab or Kaggle session** into a private Ollama AI server for your OOccupy Agentic pipeline—complete with hardware auto-detection, memory protection (to prevent sudden kernel restarts), tunnel failover, file logging, and email alerts.
+This folder contains the current Colab/Kaggle notebook used to host the OOCCupy agentic inference API:
 
----
+- **Notebook:** [`ooccupy_agentic_vllm.ipynb`](ooccupy_agentic_vllm.ipynb)
+- **Scheduler:** [`scheduling/`](scheduling/)
 
-## 1. Quick Start (Step-by-Step)
+The older `ooccupy_agentic.ipynb` is not the notebook targeted by the current scheduler. Use the vLLM notebook unless you intentionally maintain a separate legacy setup.
 
-### Step 1: Open the Notebook
-- **Google Colab**: Go to [colab.research.google.com](https://colab.research.google.com) → **Upload** → choose `ooccupy_ollama_agent_colab_kaggle.ipynb`.
-  - *(Optional for GPU)*: Click **Runtime → Change runtime type → T4 GPU**.
-  - *(For longer uptime on free quota)*: Leave it on **CPU**.
-- **Kaggle**: Go to [kaggle.com/code](https://www.kaggle.com/code) → **New Notebook → File → Import Notebook** → upload the `.ipynb` file.
-  - Enable **Internet: On** in the right-hand Settings panel (required to download Ollama, models, and open the tunnel).
+## 1. Open the correct notebook
 
-### Step 2: Set Your Secrets (Optional but Recommended)
-Add these secrets so email alerts to `aryanto.dandan@gmail.com` and ngrok failover work:
-- **Colab**: Click the **Key icon (Secrets)** on the left sidebar and enable notebook access.
-- **Kaggle**: Click **Add-ons → Secrets** in the top menu.
+1. Upload or open `notebooks/ooccupy_agentic_vllm.ipynb` in Google Colab or Kaggle.
+2. In Google Colab, choose a runtime with a GPU when one is available. The notebook can auto-detect CPU/GPU, but larger models require more VRAM.
+3. Read the introductory Markdown cells and configure the first settings cell before running the notebook from top to bottom.
+4. Do not run the older notebook by mistake when your scheduled `COLAB_URL` points to the vLLM notebook.
 
-| Secret Name | Required? | Purpose |
+## 2. Configure notebook secrets
+
+Add secrets using the Colab **Secrets** panel (key icon) and enable notebook access. In Kaggle, use **Add-ons → Secrets**. Never paste secret values into a code cell or commit them.
+
+| Secret | Required? | Purpose |
 |---|---|---|
-| `GMAIL_APP_PASSWORD` | Recommended | 16-character Gmail App Password for error and quota alert emails (do **not** use your normal Gmail login password). |
-| `AGENTIC_ALERT_EMAIL` | Optional | Recipient email (defaults to `aryanto.dandan@gmail.com`). |
-| `NGROK_AUTHTOKEN` | Optional | Backup tunnel token if Cloudflare Quick Tunnel fails to start. |
+| `OLLAMA_GATEWAY_TOKEN` | Yes | Bearer token protecting the authenticated OOCCupy gateway. The same value is supplied to GitHub Actions as `OLLAMA_API_KEY`. |
+| `NGROK_AUTHTOKEN` | Recommended | Primary public tunnel provider. |
+| `ZROK2_ENABLE_TOKEN` | Recommended | Secondary public tunnel provider. |
+| `GH_VARIABLE_TOKEN` | Optional | Fine-grained GitHub token for updating the repository Actions variable `OLLAMA_BASE_URL`. |
+| `AGENTIC_ALERT_EMAIL` | Optional | Email destination for runtime alerts. |
+| `SMTP_USER` | Optional | SMTP login username. |
+| `SMTP_PASSWORD` or `GMAIL_APP_PASSWORD` | Optional | SMTP app password. |
 
-### Step 3: Configure Cell 1 (Top Control Panel)
-Before running the rest of the notebook, adjust the dropdowns in **Cell 1**:
-- **`RUN_MODE`**:
-  - `auto` *(recommended)* — uses GPU if available, otherwise switches to CPU automatically.
-  - `gpu` — forces GPU mode (falls back to CPU with a warning if no GPU is found).
-  - `cpu` — forces CPU mode (`OLLAMA_NUM_GPU=0`) to save free GPU quota.
-- **`MODEL_CHOICE`**:
-  - `auto` *(recommended)* — automatically selects a safe model size for your RAM/VRAM:
-    - GPU ≥ 10 GB VRAM → `qwen2.5:7b-instruct`
-    - GPU < 10 GB VRAM → `qwen2.5:3b-instruct`
-    - CPU ≥ 10 GB RAM → `qwen2.5:3b-instruct`
-    - CPU < 10 GB RAM → `qwen2.5:1.5b-instruct`
-  - Or pick a specific model (`qwen2.5:7b-instruct`, `qwen2.5:3b-instruct`, `qwen2.5:1.5b-instruct`, `llama3.2:3b`, `llama3.2:1b`, `mistral:7b-instruct`).
-- **`CUSTOM_MODEL`**: Leave empty unless you want to pull another Ollama model tag manually.
-- **Memory Guardrails** (defaults are tuned for free-tier safety):
-  - `NUM_CTX_GPU = 4096`, `NUM_CTX_CPU = 2048`
-  - `NUM_PARALLEL = 1`, `MAX_LOADED_MODELS = 1`
-  - `KEEP_ALIVE = '10m'` (unloads idle model automatically)
-  - `VRAM_WARN_PCT = 88`, `RAM_WARN_PCT = 82`, `DISK_WARN_PCT = 85`
+The tunnel preference is **ngrok → zrok → Cloudflare Quick Tunnel**. In the notebook settings cell, `TUNNEL_ORDER` defaults to `ngrok,zrok,cloudflare`. `NGROK_RESERVED_DOMAIN` and `ZROK_RESERVED_NAME` are optional non-secret settings. A reserved domain/name can provide a more stable URL, subject to the provider account and reservation being active. Cloudflare is only attempted as the third fallback and can be disabled with `ENABLE_CLOUDFLARE_TERTIARY = False`.
 
-### Step 4: Run Cells 1 → 6 in Order
-- **Cell 2** initializes logging (`logs/colab_agent.log`), detects GPU/RAM/Disk, and chooses your effective mode and model.
-- **Cell 3** installs Ollama and `cloudflared`.
-- **Cell 4** starts Ollama with strict memory limits and pulls your model (with automatic fallback to smaller models if pull fails).
-- **Cell 5** opens a free **Cloudflare Quick Tunnel** (or fails over to `ngrok`) and prints your public URL:
-  ```text
-  Public URL: https://random-words.trycloudflare.com
-  ```
-- **Cell 6** starts the background **Watchdog**: checks Ollama every 60 seconds, restarts it if it crashes, unloads the model if RAM spikes above `82%`, and sends alert emails.
+## 3. Connect OOCCupy to the notebook
 
-### Step 5: Connect to GitHub Actions
-1. Copy the printed `https://*.trycloudflare.com` URL.
-2. In your GitHub repo, go to **Settings → Secrets and variables → Actions → Variables**.
-3. Set **`OLLAMA_BASE_URL`** to that URL (and optionally **`OLLAMA_MODEL`** to the printed `Active Model`).
-4. Trigger your `ingest.yml` workflow.
+The notebook binds the inference server to loopback and exposes only the authenticated gateway through the selected tunnel. Once the endpoint passes its token and active-model health checks, the notebook prints the public gateway URL.
 
-> **Tip:** Free Colab/Kaggle tunnel URLs change whenever the notebook restarts. If you start a fresh session, update `OLLAMA_BASE_URL` in GitHub Variables (or keep the session open and let the email alert remind you of the latest URL).
+Configure these GitHub Actions values:
 
-### Optional: Run `jobapply agent` Directly Inside the Notebook
-Uncomment **Cell 7** if you want to process `digest.json` directly on the Colab/Kaggle machine (faster, zero tunnel latency, and avoids GitHub Actions timeout limits).
+- Repository variable `OLLAMA_BASE_URL`: the printed public gateway URL (no `/api/chat` suffix).
+- Repository secret `OLLAMA_API_KEY`: the exact same value as notebook secret `OLLAMA_GATEWAY_TOKEN`.
+- Repository variable `OLLAMA_MODEL`: the active model identifier printed by the notebook, if your workflow uses it.
 
----
+The OOCCupy agentic client appends the native Ollama-compatible `/api/chat` and health paths as appropriate. Do not paste `/api/chat` into `OLLAMA_BASE_URL`.
 
-## 2. How Anti-Crash / Memory Protection Works
+## 4. Scheduler: the correct notebook target
 
-To prevent the common **"Your session crashed after using all available RAM"** restart:
-- Only **1 model** is ever allowed in memory (`OLLAMA_MAX_LOADED_MODELS=1`).
-- Only **1 request** is processed at a time (`OLLAMA_NUM_PARALLEL=1`).
-- Context length is capped (`4096` on GPU, `2048` on CPU).
-- Before pulling any model, Cell 4 checks that at least **2.0 GB** of free disk space remains.
-- Every 60 seconds, Cell 6 checks RAM usage. If RAM reaches `RAM_WARN_PCT` (`82%`), it immediately sends `keep_alive=0` to unload the model, runs Python garbage collection (`gc.collect()`), logs a warning, and emails you.
+The scheduler uses `COLAB_NOTEBOOK_FILE` with the default `ooccupy_agentic_vllm.ipynb` in:
 
----
+- `scheduling/run_colab.py`
+- `scheduling/run_colab.sh`
+- `scheduling/setup_scheduler.ps1`
 
-## 3. Troubleshooting (When Something Goes Wrong)
+**Important:** Google Colab opens a notebook by its Drive notebook ID, not by the local filename. Therefore `COLAB_NOTEBOOK_FILE` is a safety label used in logs and configuration; the actual notebook selected is determined by `COLAB_URL`. Make sure `COLAB_URL` is copied from the `ooccupy_agentic_vllm.ipynb` notebook you uploaded to Drive.
 
-| Problem | Cause | What to Do |
-|---|---|---|
-| **Colab/Kaggle kernel restarts anyway** | Model is still too large for your free tier RAM, or browser tab ran multiple notebooks. | In Cell 1, set `MODEL_CHOICE = 'qwen2.5:1.5b-instruct'` (or `llama3.2:1b`), lower `NUM_CTX_CPU = 1024`, close other Colab tabs, and re-run. |
-| **No `trycloudflare.com` URL appears** | Temporary Cloudflare outage or blocked outbound tunnel. | Add `NGROK_AUTHTOKEN` to Secrets so Cell 5 fails over to `ngrok`, or re-run Cell 5 once. |
-| **Download / `ollama pull` fails** | Disk full, network blip, or typo in `CUSTOM_MODEL`. | Let the notebook fall back to `qwen2.5:3b-instruct` / `1.5b`, or check **Cell 2** output for `DiskFree`. |
-| **GitHub Actions says `ollama_unreachable`** | Notebook disconnected, idle-timed out, or `OLLAMA_BASE_URL` is outdated. | Keep the notebook tab open, verify Cell 6 logs show `Health`, and update `OLLAMA_BASE_URL` in GitHub Variables with the newest URL. |
-| **Email alerts are not arriving** | Using regular Gmail password, 2FA off, or secret name mismatch. | Generate a 16-char **Gmail App Password** (Google Account → Security → App passwords) and save it as `GMAIL_APP_PASSWORD` with **Notebook access toggled ON**. |
-| **CPU inference feels too slow** | Free CPUs take ~15–40s per response on 3B models. | Switch `MODEL_CHOICE` to `qwen2.5:1.5b-instruct`, use T4 GPU when quota allows, or set `JOBAPPLY_LIMIT=10` in GitHub Variables. |
-| **Need to inspect detailed history** | Console output only shows `INFO` and above. | Open the file explorer in Colab/Kaggle and download `logs/colab_agent.log` (contains full `DEBUG` logs, rotated at 5 MB). |
+For Windows + WSL scheduling instructions, see [`scheduling/INSTRUCTION.md`](scheduling/INSTRUCTION.md). The runner defaults to the vLLM notebook filename, but it cannot correct a `COLAB_URL` that points to a different notebook.
 
----
+## 5. Troubleshooting
 
-## 4. Frequently Asked Questions (FAQ)
+| Symptom | What to check |
+|---|---|
+| The wrong notebook opens | Confirm that `COLAB_URL` contains the Drive ID for `ooccupy_agentic_vllm.ipynb`; changing `COLAB_NOTEBOOK_FILE` alone does not change the Drive target. |
+| ngrok is skipped | Add `NGROK_AUTHTOKEN` to Colab/Kaggle Secrets and enable notebook access. Check the ngrok account's reserved domain setting if one is configured. |
+| zrok is skipped | Add `ZROK2_ENABLE_TOKEN`. If using a reserved name, verify it is available and allowed by the zrok account. |
+| Cloudflare is selected | ngrok and zrok were unavailable or failed the authenticated health check. Inspect the tunnel logs earlier in the notebook. |
+| Gateway returns HTTP 401 | The client token must match `OLLAMA_GATEWAY_TOKEN` in the notebook and `OLLAMA_API_KEY` in GitHub Actions. |
+| Gateway is reachable but model check fails | Confirm the selected model completed its download/startup and that `OLLAMA_MODEL` exactly matches the active model identifier. |
+| GitHub Actions uses an old URL | Start the notebook, wait for the tunnel/model checks to pass, then update `OLLAMA_BASE_URL` or enable the optional GitHub variable update. |
 
-**Q: Can I run Colab and Kaggle at the same time as primary + backup?**  
-Yes! Run Colab as `OLLAMA_BASE_URL` and Kaggle as `OLLAMA_FALLBACK_URLS` in GitHub Variables. Your `OllamaClient` will automatically switch to Kaggle if Colab disconnects.
+## 6. Security and operational notes
 
-**Q: Why is `kaggle` unable to install Ollama or download models?**  
-Check the right-hand **Settings** panel in Kaggle and make sure **Internet** is turned **On** (requires a verified Kaggle account).
-
-**Q: Does this notebook save my secrets or logs to GitHub?**  
-No. Secrets are read strictly in memory from Colab/Kaggle Secrets, and logs stay locally in `logs/colab_agent.log`.
-
-**Q: How long can a free session stay alive?**  
-Colab and Kaggle enforce idle and max-runtime limits (typically up to ~12 hours max depending on tier/load). Cell 6 sends you a warning email after `MAX_SESSION_WARN_HOURS` (default `10.0` hours) so you know when to restart.
+- Never expose the inference server directly on `0.0.0.0`; the tunnel must terminate at the authenticated gateway.
+- Do not print or commit `OLLAMA_GATEWAY_TOKEN`, ngrok/zrok tokens, GitHub tokens, or SMTP credentials.
+- A Colab/Kaggle runtime can disconnect or be reclaimed. The public URL is usable only while its runtime and tunnel are alive.
+- Review the notebook's runtime/model controls before choosing a model. Free-tier memory limits vary, and a model that is too large may fail to load or restart the runtime.
+- The watchdog provides monitoring, not a guarantee of continuous uptime.

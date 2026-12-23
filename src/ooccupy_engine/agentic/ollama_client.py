@@ -10,7 +10,7 @@ __maintainer__ = "Aryanto"
 __email__      = "aryanto.dandan@gmail.com"
 __status__     = "Development"
 __created__    = "2026-12-18"
-__modified__   = "2026-12-18"
+__modified__   = "2026-12-21"
 
 """Resilient async Ollama client powered by ``asyncio`` and ``httpx``.
 
@@ -36,10 +36,23 @@ from typing import Any
 import httpx
 
 from ..configs import logger
-from ..configs.jobapplyconf import OllamaAgentConfig
+from ..configs.jobapplyconf import (
+    OllamaAgentConfig,
+    DEFAULT_OLLAMA_CONNECT_TIMEOUT_SEC,
+    DEFAULT_OLLAMA_HEALTH_TIMEOUT_SEC,
+)
 from .notifier import EmailNotifier
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_SUPPORTED_OCCUPY_TASKS = frozenset({
+    "job_extraction",
+    "fit_assessment",
+    "cover_letter",
+    "job_summary",
+    "screening_qa",
+    "custom_qa",
+    "quality_review",
+})
 
 
 class OllamaAllEndpointsFailedError(RuntimeError):
@@ -92,7 +105,7 @@ class OllamaClient:
         """Lazily create a persistent ``httpx.AsyncClient`` connection pool."""
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(self.cfg.timeout_sec, connect=15.0),
+                timeout=httpx.Timeout(self.cfg.timeout_sec, connect=DEFAULT_OLLAMA_CONNECT_TIMEOUT_SEC),
                 follow_redirects=False,
             )
             logger.debug(
@@ -122,7 +135,7 @@ class OllamaClient:
         url = f"{base_url.rstrip('/')}/api/tags"
         client = self._get_client()
         try:
-            resp = await client.get(url, headers=self._headers(), timeout=15.0)
+            resp = await client.get(url, headers=self._headers(), timeout=DEFAULT_OLLAMA_HEALTH_TIMEOUT_SEC)
             if resp.status_code >= 400:
                 logger.debug("Health probe %s returned HTTP %d.", url, resp.status_code)
                 return False, [], f"HTTP {resp.status_code}"
@@ -143,18 +156,18 @@ class OllamaClient:
         for ep in self.endpoints:
             ok, models, detail = await self.check_endpoint(ep)
             if ok:
+                matched_model = next((candidate for candidate in self.models if candidate in models), None)
+                if matched_model is None:
+                    errors.append(f"{ep} (none of the configured models are installed)")
+                    continue
                 self.active_endpoint = ep
-                # Pick first available model from our priority list if present
-                for candidate in self.models:
-                    if candidate in models:
-                        self.active_model = candidate
-                        break
+                self.active_model = matched_model
                 logger.info(
                     "Ollama ready at %s (active_model=%s, pulled=%d).",
                     ep, self.active_model, len(models),
                     extra={"host": ep, "model": self.active_model},
                 )
-                return True, f"{ep}: {detail}"
+                return True, f"{ep}: {detail}; configured model installed"
             errors.append(f"{ep} ({detail})")
         return False, "; ".join(errors) or "no endpoints configured"
 
@@ -234,8 +247,23 @@ class OllamaClient:
         json_mode: bool = False,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        task: str | None = None,
     ) -> str:
-        """Send a chat completion with retry + endpoint failover + model failover."""
+        """Send a native Ollama chat completion with retry and failover.
+
+        ``task`` is optional OOCCupy gateway metadata. When present, the
+        authenticated notebook gateway uses the ``X-OOccupy-Task`` request
+        header to select the matching task prompt and sampler preset. The
+        gateway consumes this header; it is never added to the Ollama payload.
+
+        The endpoint remains the native ``/api/chat`` route: this preserves
+        Ollama options such as ``top_k`` and its native JSON format contract.
+        """
+        if task is not None and task not in _SUPPORTED_OCCUPY_TASKS:
+            raise ValueError(
+                f"Unsupported OOCCupy task {task!r}; expected one of "
+                f"{', '.join(sorted(_SUPPORTED_OCCUPY_TASKS))}."
+            )
         client = self._get_client()
         temp = self.cfg.temperature if temperature is None else temperature
         num_predict = self.cfg.max_tokens if max_tokens is None else max_tokens
@@ -268,10 +296,14 @@ class OllamaClient:
                     started = time.monotonic()
                     try:
                         logger.debug(
-                            "POST %s (model=%s, attempt=%d/%d, json_mode=%s).",
-                            url, model, attempt, self.cfg.max_retries, json_mode,
+                            "POST %s (model=%s, task=%s, attempt=%d/%d, json_mode=%s).",
+                            url, model, task or "default", attempt, self.cfg.max_retries, json_mode,
                         )
-                        resp = await client.post(url, headers=self._headers(), json=payload)
+                        request_headers = self._headers()
+                        if task is not None:
+                            # Custom header is ignored by raw Ollama and consumed by the notebook gateway.
+                            request_headers["X-OOccupy-Task"] = task
+                        resp = await client.post(url, headers=request_headers, json=payload)
                         latency_ms = int((time.monotonic() - started) * 1000)
 
                         # Model missing (HTTP 404) -> skip retries, failover to next model

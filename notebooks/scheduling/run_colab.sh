@@ -10,6 +10,7 @@ RUNNER_PY="${RUNNER_PY:-$SCRIPT_DIR/run_colab.py}"
 SH_LOG="${COLAB_SH_LOG:-$HOME/colab_runner_wrapper.log}"
 
 # Replace with your actual Google Colab notebook URL (or pass COLAB_URL env var)
+export COLAB_NOTEBOOK_FILE="${COLAB_NOTEBOOK_FILE:-ooccupy_agentic_vllm.ipynb}"
 export COLAB_URL="${COLAB_URL:-https://colab.research.google.com/drive/REPLACE_WITH_YOUR_NOTEBOOK_ID}"
 export COLAB_PROFILE_DIR="${COLAB_PROFILE_DIR:-$HOME/colab-profile}"
 export COLAB_LOG_FILE="${COLAB_LOG_FILE:-$HOME/colab_runner.log}"

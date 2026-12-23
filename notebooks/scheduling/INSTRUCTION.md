@@ -2,13 +2,21 @@
 
 This bundle lets our Windows 10 PC automatically wake **WSL Ubuntu 24.04**, open our Google Colab notebook with our saved Google login (`~/colab-profile`), and click **Runtime → Run all** every **2 hours** using existing Python 3.13.15 virtual environment.
 
+> **Notebook target:** The scheduler now defaults `COLAB_NOTEBOOK_FILE` to
+> `ooccupy_agentic_vllm.ipynb`. Open/upload that exact notebook in Google Colab,
+> then copy its Colab URL into `COLAB_URL`. Google Colab URLs identify a Drive
+> notebook by ID; the local filename is a safety label/logging setting and cannot
+> redirect an existing `COLAB_URL` to a different Drive file. Do not paste the URL
+> for `ooccupy_agentic.ipynb` when you intend to schedule the vLLM notebook.
+
+
 ## Files Included
 
 | File | Purpose | 
 | ----- | ----- | 
 | `run_colab.py` | Main Playwright script (persistent login profile, DOM-ready checks, dialog handling, `Control+F9` + menu fallback, rotating log, error screenshots, clean shutdown). | 
 | `run_colab.sh` | Bash wrapper that sets WSLg display variables, activates our exact `.venv`, and launches `run_colab.py`. | 
-| `setup_wsl_scheduler.ps1` | Windows PowerShell script that wakes WSL and registers (or tests/removes) the 2-hour Windows Task Scheduler job. | 
+| `setup_scheduler.ps1` | Windows PowerShell script that wakes WSL and registers (or tests/removes) the 2-hour Windows Task Scheduler job. | 
 | `README_colab_playwright.md` | This guide. | 
 
 ## Why Windows Task Scheduler Instead of WSL `cron`?
@@ -48,6 +56,7 @@ playwright install-deps chromium
 You only need to sign in once. Cookies are saved permanently in `~/colab-profile`.
 
 ```
+COLAB_NOTEBOOK_FILE="ooccupy_agentic_vllm.ipynb" \
 COLAB_URL="https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID" \
   ~/colab-runner/run_colab.sh --login
 
@@ -66,6 +75,7 @@ COLAB_URL="https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID" \
 Run a real test once (with a short 2-minute monitor window):
 
 ```
+COLAB_NOTEBOOK_FILE="ooccupy_agentic_vllm.ipynb" \
 COLAB_URL="https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID" \
 COLAB_MAX_MONITOR_SECONDS=120 \
   ~/colab-runner/run_colab.sh
@@ -100,11 +110,11 @@ Verify the test succeeded:
 
 ## Step 4: Set Up Automatic 2-Hour Scheduling (PowerShell)
 
-Open **PowerShell** on Windows 10 in the folder where `setup_wsl_scheduler.ps1` is saved and run:
+Open **PowerShell** on Windows 10 in the folder where `setup_scheduler.ps1` is saved and run:
 
 ```
 # Register the task to wake WSL and run every 2 hours
-powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 `
+powershell -ExecutionPolicy Bypass -File .\setup_scheduler.ps1 `
   -ColabUrl "https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID"
 
 ```
@@ -113,13 +123,13 @@ Useful management commands:
 
 ```
 # Test the scheduled task immediately
-powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 -RunNow
+powershell -ExecutionPolicy Bypass -File .\setup_scheduler.ps1 -RunNow
 
 # Check task status in PowerShell
 Get-ScheduledTask -TaskName "OOccupy_Colab_Runner" | Get-ScheduledTaskInfo
 
 # Remove the scheduled task completely
-powershell -ExecutionPolicy Bypass -File .\setup_wsl_scheduler.ps1 -Unregister
+powershell -ExecutionPolicy Bypass -File .\setup_scheduler.ps1 -Unregister
 
 ```
 
@@ -140,6 +150,7 @@ Add:
 ```
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+COLAB_NOTEBOOK_FILE=ooccupy_agentic_vllm.ipynb
 COLAB_URL=https://colab.research.google.com/drive/YOUR_NOTEBOOK_ID
 
 # Run every 2 hours on the hour
@@ -159,7 +170,7 @@ Complete these checks before enabling the 2-hour scheduled task:
 - [ ] `~/colab_runner.log` shows `Colab editor is ready` and `Triggered 'Run all'`.
 - [ ] No leftover Chromium processes remain (`pgrep -a chromium || echo "Clean"`).
 - [ ] No unexpected error screenshots exist (`ls -lh ~/colab_*.png`).
-- [ ] Windows Task Scheduler test run (`setup_wsl_scheduler.ps1 -RunNow`) triggered cleanly and updated `~/colab_runner_wrapper.log`.
+- [ ] Windows Task Scheduler test run (`setup_scheduler.ps1 -RunNow`) triggered cleanly and updated `~/colab_runner_wrapper.log`.
 
 ## Troubleshooting
 
@@ -168,7 +179,7 @@ Complete these checks before enabling the 2-hour scheduled task:
 | `Redirected to accounts.google.com` | Google session expired or logged out. | Run `~/colab-runner/run_colab.sh --login` again to refresh cookies. | 
 | `Another run_colab.py instance is already running` | Previous scheduled run is still active or stuck. | Wait for it to finish, or check `pgrep -a chromium` and kill leftover processes. | 
 | `Failed to wake WSL distro 'Ubuntu-24.04'` | Distro name mismatch on our Windows PC. | Run `wsl -l -v` and pass the exact name with `-Distro "..."`. | 
-| `Target page, context or browser has been closed` / no display | Task Scheduler ran when user wasn't logged in, or `COLAB_HEADLESS=false` without WSLg. | Keep **Run only when user is logged on** enabled in Task Scheduler (set automatically by `setup_wsl_scheduler.ps1`). | 
+| `Target page, context or browser has been closed` / no display | Task Scheduler ran when user wasn't logged in, or `COLAB_HEADLESS=false` without WSLg. | Keep **Run only when user is logged on** enabled in Task Scheduler (set automatically by `setup_scheduler.ps1`). | 
 | Notebook opens but doesn't run | Unexpected popup or UI change blocked `Control+F9`. | Open the newest `~/colab_error_*.png` or `~/colab_timeout_*.png` screenshot to see what appeared on screen. | 
 | `Virtualenv activate script not found` | Path mismatch or `D:` drive not mounted in WSL. | Verify `ls /mnt/d/WORKING/C01_PROJECTS/202604_COOP_RECOMMENDATION/ML_packaging/.venv/bin/activate`. | 
 

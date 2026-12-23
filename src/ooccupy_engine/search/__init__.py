@@ -17,6 +17,7 @@ from .filters     import (SearchFilters,
                           filter_jobs)
 from .matching    import (CandidateProfile, 
                           MatchResult, 
+                          candidate_search_terms,
                           score_job)
 from .salary      import (annualize_compensation, 
                           infer_salary_period, 
@@ -30,6 +31,7 @@ __all__ = [# Filters
            # Matching
            "CandidateProfile",
            "MatchResult",
+           "candidate_search_terms",
            "score_job",
            # Salary
            "annualize_compensation",

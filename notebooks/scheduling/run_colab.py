@@ -40,6 +40,7 @@ from playwright.sync_api import (
 # ---------------------------------------------------------------------------
 # Configuration (override via environment variables if needed)
 # ---------------------------------------------------------------------------
+COLAB_NOTEBOOK_FILE = os.getenv("COLAB_NOTEBOOK_FILE", "ooccupy_agentic_vllm.ipynb").strip()
 COLAB_URL = os.getenv(
     "COLAB_URL",
     "https://colab.research.google.com/drive/REPLACE_WITH_YOUR_NOTEBOOK_ID",
@@ -108,6 +109,7 @@ def save_error_screenshot(page: Page | None, label: str = "error") -> Path | Non
 
 def wait_for_colab_ready(page: Page, timeout_ms: int = EDITOR_READY_TIMEOUT_MS) -> None:
     """Wait until the Colab editor toolbar and at least one cell are visible."""
+    log.info("Target notebook file configured as %s", COLAB_NOTEBOOK_FILE)
     log.info("Waiting for Colab editor to become ready (timeout=%ds)...", timeout_ms // 1000)
 
     # Check if redirected to Google login page

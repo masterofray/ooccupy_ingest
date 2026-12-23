@@ -17,10 +17,10 @@ __modified__   = "2026-12-19"
 
 Reads ``APPLY_READY`` kit JSON files produced by ``ooccupy_engine.agentic``,
 detects the ATS (Greenhouse, Lever, Ashby, or generic HTML forms), fills
-standard profile fields + resume + cover letter + screening Q&A answers,
-runs the configured ``captsolver`` hooks (if enabled), and **always stops
-before clicking Submit** so the human can review any remaining CAPTCHA,
-auth wall, or edge-case question and trigger the real submission.
+standard profile fields + resume + cover letter + screening Q&A answers.
+CAPTCHAs, login walls, bot defenses, protected questions, and unknown required
+questions stop the flow for human review. This module never bypasses defenses
+or clicks Submit; the allowlisted submitter owns the separately gated click.
 """
 
 import json
@@ -35,18 +35,18 @@ from urllib.parse import urlparse
 
 import httpx
 
-from ..captsolver import (
-    CaptchaOrchestrator,
-    attempt_captcha_cascade,
-    prepare_page_with_stealth,
-)
 from ..configs import logger
+from ..configs.jobapplyconf import (
+    DEFAULT_OLLAMA_MODEL, FILL_ACTION_TIMEOUT_MS, FILL_NAVIGATION_TIMEOUT_MS,
+    FILL_SCREENSHOT_TIMEOUT_MS, FILL_SETTLE_MS,
+    FILL_HTTP_TIMEOUT_SEC, load_submit_config,
+)
 from .database import Database
 from .tracking import ApplicationTracker
 
-ACTION_TIMEOUT_MS = 15000
-NAVIGATION_TIMEOUT_MS = 45000
-SCREENSHOT_TIMEOUT_MS = 20000
+ACTION_TIMEOUT_MS = FILL_ACTION_TIMEOUT_MS
+NAVIGATION_TIMEOUT_MS = FILL_NAVIGATION_TIMEOUT_MS
+SCREENSHOT_TIMEOUT_MS = FILL_SCREENSHOT_TIMEOUT_MS
 ERROR_MAX_LEN = 300
 
 _URL_CREDS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+@)")
@@ -101,6 +101,9 @@ class FillReport:
     captcha_solved: bool = False
     captcha_solver_tier: str = ""
     auth_wall_detected: bool = False
+    bot_defense_detected: bool = False
+    sensitive_questions: list[str] = field(default_factory=list)
+    required_missing: list[str] = field(default_factory=list)
     screenshot_path: str = ""
     submitted_confirmed: bool = False
     database_persisted: bool = False
@@ -112,18 +115,44 @@ class FillReport:
 
 
 def detect_ats(url: str) -> str:
-    """Identify the ATS platform from an application URL."""
-    raw = (url or "").strip().casefold()
-    parsed = urlparse(raw)
-    host = parsed.netloc
-    query = parsed.query
-    if "greenhouse.io" in host or "gh_jid=" in query:
+    """Identify an explicitly supported ATS from a safe hostname suffix."""
+    raw = (url or "").strip()
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+    except ValueError:
+        return "generic"
+    if host == "greenhouse.io" or host.endswith(".greenhouse.io"):
         return "greenhouse"
-    if "lever.co" in host:
+    if host == "lever.co" or host.endswith(".lever.co"):
         return "lever"
-    if "ashbyhq.com" in host:
+    if host == "ashbyhq.com" or host.endswith(".ashbyhq.com"):
         return "ashby"
     return "generic"
+
+
+def sensitive_question_key(label_text: str) -> str:
+    """Classify protected application questions; never infer an answer."""
+    norm = re.sub(r"[^a-z0-9]+", " ", (label_text or "").casefold()).strip()
+    rules = (
+        ("work_authorization", ("work authorization", "authorized to work", "legally authorized")),
+        ("visa_sponsorship", ("visa", "sponsorship", "sponsor")),
+        ("demographic_eeo", (
+            "gender", "sex", "race", "ethnicity", "veteran", "equal opportunity",
+            "demographic", "national origin", "sexual orientation",
+        )),
+        ("disability", ("disability", "disabled", "accommodation")),
+        ("criminal_record", ("criminal record", "felony", "conviction", "background check")),
+        ("consent", ("consent", "agree to", "terms and conditions", "privacy policy")),
+        ("attestation", ("attest", "certify that", "under penalty", "truthful and complete")),
+        ("signature", ("signature", "sign here", "electronic signature")),
+        ("salary", ("salary", "compensation", "pay expectation", "expected pay", "rate expectation")),
+    )
+    for key, phrases in rules:
+        if any(_phrase_matches(norm, phrase) for phrase in phrases):
+            return key
+    return ""
+
 
 
 def load_ready_kits(
@@ -219,11 +248,8 @@ def match_field_value(
         (("current company", "current employer", "most recent company"), "current_company", str(form_answers.get("current_company") or "")),
         (("current title", "current role", "most recent title", "job title"), "current_title", str(form_answers.get("current_title") or "")),
         (("years of experience", "total experience"), "years_of_experience", str(form_answers.get("years_of_experience") or "")),
-        (("pronouns",), "pronouns", str(form_answers.get("pronouns") or "")),
         (("current location", "where are you based", "city", "location", "address"), "location", str(form_answers.get("location") or "")),
-        (("salary expectation", "expected salary", "expected pay", "rate expectation", "salary", "compensation"), "salary_expectation", str(form_answers.get("salary_expectation") or "")),
         (("start date", "notice period", "when can you start", "availability"), "availability", str(form_answers.get("availability") or "")),
-        (("visa sponsorship", "require sponsorship", "require sponsor", "work authorization", "visa", "sponsorship"), "requires_visa_sponsorship", _bool_yes_no(form_answers.get("requires_visa_sponsorship", False))),
         (("open to relocation", "relocate", "relocation"), "open_to_relocation", _bool_yes_no(form_answers.get("open_to_relocation", False))),
         (("cover letter", "additional information", "note to hiring", "message to hiring"), "cover_letter", cover_letter),
         (("why this company", "why do you want to join", "why us", "why work at", "why interested in our"), "screening_qa.why_this_company", str(qa_dict.get("why_this_company") or "")),
@@ -261,7 +287,7 @@ async def download_resume_if_needed(
     target_dir.mkdir(parents=True, exist_ok=True)
     dest = target_dir / "resume_cached.pdf"
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=FILL_HTTP_TIMEOUT_SEC, follow_redirects=True) as client:
             resp = await client.get(raw)
             resp.raise_for_status()
             if len(resp.content) < 200:
@@ -274,70 +300,28 @@ async def download_resume_if_needed(
         return None
 
 
-async def _ask_ollama_for_question(
-    *,
-    ollama_url: str,
-    ollama_model: str,
-    question: str,
-    kit: dict[str, Any],
-) -> str:
-    """Single-pass Ollama request to draft a short grounded ATS answer."""
-    base = (ollama_url or "").rstrip("/")
-    if not base:
-        return ""
-    fa = kit.get("form_answers") or {}
-    profile_hint = (
-        f"Name: {fa.get('full_name', '')}; "
-        f"Location: {fa.get('location', '')}; "
-        f"Strengths: {', '.join(kit.get('strengths') or [])}; "
-        f"Gaps: {', '.join(kit.get('gaps') or [])}; "
-        f"Why fit: {fa.get('why_this_role', '')}"
-    )
-    payload = {
-        "model": ollama_model or "qwen2.5:7b-instruct",
-        "stream": False,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Answer this job application question concisely in under 80 words. "
-                    "Use only the candidate facts provided. Never invent metrics, degrees, or employers. "
-                    "Return plain text only."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"ROLE: {kit.get('title', '')} @ {kit.get('company', '')}\n"
-                    f"CANDIDATE FACTS: {profile_hint}\n"
-                    f"QUESTION: {question.strip()}"
-                ),
-            },
-        ],
-        "options": {"temperature": 0.3, "num_predict": 180},
-    }
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(f"{base}/api/chat", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            return str((data.get("message") or {}).get("content") or "").strip()
-    except Exception as exc:
-        logger.warning("On-the-fly Ollama QA failed for %r: %s", question[:60], redact_error_text(str(exc)))
-        return ""
-
-
-async def _detect_page_blockers(page: Any) -> tuple[bool, bool]:
-    """Detect CAPTCHA widgets or login walls without attempting bypass."""
+async def _detect_page_blockers(page: Any) -> tuple[bool, bool, bool]:
+    """Detect CAPTCHA, login, and access-denial screens without bypass attempts."""
     try:
         content = (await page.content()).casefold()
     except Exception:
-        return False, False
-    captcha_markers = ("recaptcha", "hcaptcha", "cf-turnstile", "turnstile", "i am human", "captcha")
-    auth_markers = ("sign in to apply", "log in to apply", "create an account to apply")
+        return False, False, False
+    captcha_markers = (
+        "recaptcha", "hcaptcha", "cf-turnstile", "turnstile", "i am human",
+        "verify you are human", "captcha",
+    )
+    auth_markers = (
+        "sign in to apply", "log in to apply", "create an account to apply",
+        "login required", "sign in to continue",
+    )
+    bot_markers = (
+        "access denied", "unusual traffic", "automated requests", "request blocked",
+        "security check", "temporarily blocked", "bot detection",
+    )
     return (
-        any(m in content for m in captcha_markers),
-        any(m in content for m in auth_markers),
+        any(marker in content for marker in captcha_markers),
+        any(marker in content for marker in auth_markers),
+        any(marker in content for marker in bot_markers),
     )
 
 
@@ -348,11 +332,11 @@ async def fill_application_form(
     resume_path: Path | None = None,
     screenshot_dir: Path | None = None,
     ollama_url: str = "",
-    ollama_model: str = "qwen2.5:7b-instruct",
+    ollama_model: str = DEFAULT_OLLAMA_MODEL,
     dry_run: bool = False,
-    captcha_orchestrator: CaptchaOrchestrator | None = None,
+    captcha_orchestrator: Any | None = None,
 ) -> FillReport:
-    """Navigate to ``application_url``, fill known fields, and stop before Submit."""
+    """Navigate to the kit URL and fill known profile-backed fields only."""
     url = str(kit.get("application_url") or kit.get("job_url") or "").strip()
     ats = detect_ats(url)
     report = FillReport(
@@ -365,44 +349,39 @@ async def fill_application_form(
     form_answers = dict(kit.get("form_answers") or {})
     cover_letter = str(kit.get("cover_letter") or "").strip()
 
-    orchestrator = captcha_orchestrator or CaptchaOrchestrator()
-    await prepare_page_with_stealth(page, orchestrator)
-
     try:
         await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
-        await page.wait_for_timeout(1200)
+        await page.wait_for_timeout(FILL_SETTLE_MS)
     except Exception as exc:
         report.error_code = FillErrorCode.NAVIGATION_FAILED.value
         report.error = redact_error_text(f"Navigation failed: {exc}")
         return report
 
-    captcha, auth_wall = await _detect_page_blockers(page)
+    captcha, auth_wall, bot_defense = await _detect_page_blockers(page)
     report.captcha_detected = captcha
     report.auth_wall_detected = auth_wall
-    if auth_wall:
+    report.bot_defense_detected = bot_defense
+    if captcha:
+        report.error_code = FillErrorCode.CAPTCHA_UNSOLVED.value
+        report.error = "CAPTCHA detected; manual review is required."
+    elif auth_wall:
         report.error_code = FillErrorCode.AUTH_WALL.value
+        report.error = "Login wall detected; manual review is required."
+    elif bot_defense:
+        report.error_code = FillErrorCode.AUTH_WALL.value
+        report.error = "Access or bot-defense screen detected; manual review is required."
 
-    if captcha and orchestrator.config.enabled:
-        cascade = await attempt_captcha_cascade(
-            page, orchestrator, captcha_detected=True
-        )
-        report.captcha_solved = cascade.solved
-        report.captcha_solver_tier = cascade.tier_used
-        if cascade.solved:
-            logger.info(
-                "CAPTCHA solved automatically via tier=%s (vendor=%s, solver=%s).",
-                cascade.tier_used,
-                cascade.vendor,
-                cascade.solver,
-            )
-            await page.wait_for_timeout(1500)
-        else:
-            report.error_code = FillErrorCode.CAPTCHA_UNSOLVED.value
-            logger.warning(
-                "CAPTCHA remained unsolved after cascade (tiers=%s): %s",
-                cascade.tiers_attempted,
-                redact_error_text(cascade.error),
-            )
+    # Never attempt stealth, CAPTCHA solving, or other access-control bypasses.
+    if captcha or auth_wall or bot_defense:
+        if screenshot_dir is not None:
+            screenshot_dir.mkdir(parents=True, exist_ok=True)
+            shot = screenshot_dir / make_screenshot_filename(report.job_id, report.title)
+            try:
+                await page.screenshot(path=str(shot), full_page=True, timeout=SCREENSHOT_TIMEOUT_MS)
+                report.screenshot_path = str(shot)
+            except Exception as exc:
+                logger.debug("Could not take blocker screenshot: %s", redact_error_text(str(exc)))
+        return report
 
     # 1. Resume upload (first file input usually belongs to resume/CV)
     if resume_path is not None and resume_path.is_file() and not dry_run:
@@ -466,7 +445,17 @@ async def fill_application_form(
             str(meta.get(k) or "").strip()
             for k in ("label", "aria", "placeholder", "name")
         ).strip()
-        key, value = match_field_value(descriptor, form_answers, cover_letter=cover_letter)
+        protected_key = sensitive_question_key(descriptor)
+        preapproved = form_answers.get("preapproved_answers")
+        preapproved = preapproved if isinstance(preapproved, dict) else {}
+        if protected_key:
+            approved_value = preapproved.get(protected_key)
+            if approved_value is None or not str(approved_value).strip():
+                report.sensitive_questions.append((meta.get("label") or descriptor)[:120])
+                continue
+            key, value = f"preapproved_answers.{protected_key}", str(approved_value).strip()
+        else:
+            key, value = match_field_value(descriptor, form_answers, cover_letter=cover_letter)
 
         if key and value:
             if not dry_run:
@@ -477,25 +466,16 @@ async def fill_application_form(
             report.filled_fields.append(key)
             if key == "cover_letter":
                 report.cover_letter_filled = True
-        elif meta.get("tag") == "textarea" and descriptor:
+        elif descriptor:
             q_label = (
                 meta.get("label") or meta.get("aria") or meta.get("placeholder") or descriptor
             ).strip()
-            if ollama_url and not dry_run:
-                draft = await _ask_ollama_for_question(
-                    ollama_url=ollama_url,
-                    ollama_model=ollama_model,
-                    question=q_label,
-                    kit=kit,
-                )
-                if draft:
-                    try:
-                        await el.fill(draft, timeout=ACTION_TIMEOUT_MS)
-                        report.filled_fields.append(f"ollama_qa:{q_label[:40]}")
-                        continue
-                    except Exception:
-                        pass
-            report.unfilled_questions.append(q_label[:120])
+            try:
+                is_required = await el.get_attribute("required") is not None or await el.get_attribute("aria-required") == "true"
+            except Exception:
+                is_required = False
+            if is_required:
+                report.unfilled_questions.append(q_label[:120])
 
     if screenshot_dir is not None:
         screenshot_dir.mkdir(parents=True, exist_ok=True)
@@ -518,6 +498,7 @@ def summarize_reports(reports: list[FillReport]) -> dict[str, Any]:
     captchas = sum(1 for r in reports if r.captcha_detected)
     captchas_solved = sum(1 for r in reports if r.captcha_detected and r.captcha_solved)
     auth_walls = sum(1 for r in reports if r.auth_wall_detected)
+    bot_defenses = sum(1 for r in reports if r.bot_defense_detected)
     avg_fields = (
         round(sum(len(r.filled_fields) for r in reports) / total, 2) if total else 0.0
     )
@@ -529,6 +510,7 @@ def summarize_reports(reports: list[FillReport]) -> dict[str, Any]:
         "captchas_detected": captchas,
         "captchas_solved": captchas_solved,
         "auth_walls_detected": auth_walls,
+        "bot_defenses_detected": bot_defenses,
         "avg_filled_fields": avg_fields,
     }
 
@@ -615,9 +597,12 @@ async def record_submission(
     kit: dict[str, Any],
     *,
     tracker_path: Path,
+    confirmation_evidence: str,
     database_url: str = "",
 ) -> bool:
-    """Mark job as applied in local tracker and Neon PostgreSQL (if configured)."""
+    """Mark a job applied only when a concrete confirmation signal is supplied."""
+    if not confirmation_evidence.strip():
+        raise ValueError("Confirmation evidence is required before recording an application as applied.")
     job_id = str(kit.get("job_id") or "")
     tracker = ApplicationTracker(tracker_path)
     if job_id:
@@ -659,17 +644,18 @@ async def run_browser_fill(
     resume_file: Path | None = None,
     screenshot_dir: Path | None = None,
     ollama_url: str = "",
-    ollama_model: str = "qwen2.5:7b-instruct",
+    ollama_model: str = DEFAULT_OLLAMA_MODEL,
     headless: bool = False,
     dry_run: bool = False,
     interactive: bool = True,
-    max_jobs: int = 5,
+    max_jobs: int | None = None,
     database_url: str = "",
     write_artifacts: bool = True,
 ) -> list[FillReport]:
     """Open eligible kits in Playwright, fill fields, and pause for human submit."""
     cache_dir = screenshot_dir or kits_dir.parent / "browser_fill"
-    kits = load_ready_kits(kits_dir, kit_file=kit_file)[: max(1, max_jobs)]
+    kit_limit = load_submit_config().max_per_run if max_jobs is None else max(0, int(max_jobs))
+    kits = load_ready_kits(kits_dir, kit_file=kit_file)[:kit_limit]
     if not kits:
         logger.info("No APPLY_READY kits found in %s.", kits_dir)
         if write_artifacts:
@@ -684,7 +670,6 @@ async def run_browser_fill(
             "`uv pip install playwright && playwright install chromium`"
         ) from exc
 
-    captcha_orchestrator = CaptchaOrchestrator()
     reports: list[FillReport] = []
 
     async with async_playwright() as p:
@@ -715,7 +700,6 @@ async def run_browser_fill(
                         ollama_url=ollama_url,
                         ollama_model=ollama_model,
                         dry_run=dry_run,
-                        captcha_orchestrator=captcha_orchestrator,
                     )
                 except Exception as exc:
                     logger.warning(
@@ -746,8 +730,7 @@ async def run_browser_fill(
                         )
                     else:
                         print(
-                            "  WARNING: CAPTCHA detected and could not be solved — "
-                            "please solve it manually in the browser."
+                            "  WARNING: CAPTCHA detected — manual review is required; no solver was run."
                         )
                 if report.auth_wall_detected:
                     print("  WARNING: Sign-in/account wall detected — please log in manually in the browser.")
@@ -758,22 +741,6 @@ async def run_browser_fill(
                 if report.screenshot_path:
                     print(f"  Screenshot saved: {report.screenshot_path}")
 
-                # Human-in-the-loop submit gate: never prompt in headless/CI mode.
-                if interactive and not headless and not dry_run and not report.error:
-                    answer = input(
-                        "  Review the form & click Submit manually. "
-                        "Did you submit and want to record it as APPLIED? [y/N]: "
-                    ).strip().casefold()
-                    if answer in ("y", "yes"):
-                        report.submitted_confirmed = True
-                        report.database_persisted = await record_submission(
-                            kit,
-                            tracker_path=tracker_path,
-                            database_url=database_url,
-                        )
-                        print(
-                            f"  Recorded APPLIED (local tracker=True, neon={report.database_persisted})."
-                        )
                 reports.append(report)
         finally:
             await browser.close()

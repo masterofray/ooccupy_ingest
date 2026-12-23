@@ -12,36 +12,32 @@ __status__     = "Development"
 __created__    = "2026-12-18"
 __modified__   = "2026-12-18"
 
-"""Separate Agentic AI feature package for OOccupy (Ollama Colab/Kaggle + optional LangGraph)."""
+"""
+Separate Agentic AI feature package 
+for OOccupy (Ollama Colab/Kaggle + 
+optional LangGraph).
+"""
 
-from .agent import (
-    AgentDecision,
-    JobApplyAgent,
-    run_agent_pipeline,
-    write_agent_outputs,
-)
-from .langgraph_workflow import (
-    AgentState,
-    HAS_LANGGRAPH,
-    build_langgraph_workflow,
-    run_langgraph_or_fallback,
-)
-from .notifier import EmailNotifier
-from .ollama_client import (
-    OllamaAllEndpointsFailedError,
-    OllamaClient,
-)
+from .notifier           import EmailNotifier
+from .agent              import (AgentDecision,
+                                 JobApplyAgent,
+                                 run_agent_pipeline,
+                                 write_agent_outputs)
+from .langgraph_workflow import (AgentState,
+                                 HAS_LANGGRAPH,
+                                 build_langgraph_workflow,
+                                 run_langgraph_or_fallback)
+from .ollama_client      import (OllamaAllEndpointsFailedError,
+                                 OllamaClient)
 
-__all__ = [
-    "AgentDecision",
-    "AgentState",
-    "EmailNotifier",
-    "HAS_LANGGRAPH",
-    "JobApplyAgent",
-    "OllamaAllEndpointsFailedError",
-    "OllamaClient",
-    "build_langgraph_workflow",
-    "run_agent_pipeline",
-    "run_langgraph_or_fallback",
-    "write_agent_outputs",
-]
+__all__ = ["AgentDecision",
+           "AgentState",
+           "EmailNotifier",
+           "HAS_LANGGRAPH",
+           "JobApplyAgent",
+           "OllamaAllEndpointsFailedError",
+           "OllamaClient",
+           "build_langgraph_workflow",
+           "run_agent_pipeline",
+           "run_langgraph_or_fallback",
+           "write_agent_outputs"]

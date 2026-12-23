@@ -178,3 +178,35 @@ def test_salary_period_mismatch_does_not_compare_unlike_values() -> None:
     result = score_job(profile, job)
     assert result.breakdown["salary"] == 65
     assert any("Salary period differs" in gap for gap in result.gaps)
+
+
+def test_include_tags_are_alternatives_not_all_required() -> None:
+    from ooccupy_engine.search.filters import SearchFilters, filter_jobs
+
+    job = _job(description="Fully remote machine learning role using Python.")
+    job.tags = ["machine-learning"]
+    filters = SearchFilters(
+        include_tags=("data-science", "machine-learning", "data-engineering"),
+        remote_only=True,
+        fully_remote_only=True,
+        allowed_sources=("test",),
+    )
+
+    assert filter_jobs([job], filters) == [job]
+
+
+def test_eligible_country_filter_rejects_explicit_non_indonesia_restrictions_but_keeps_unknown_for_review() -> None:
+    from ooccupy_engine.search.filters import SearchFilters, filter_jobs
+
+    eligible = _job()
+    eligible.raw_meta = {"candidate_country_codes": ["ID"]}
+    worldwide = _job()
+    worldwide.raw_meta = {"worldwide_eligibility": True}
+    restricted = _job()
+    restricted.raw_meta = {"candidate_country_codes": ["US", "CA"]}
+    unknown = _job()
+
+    filters = SearchFilters(eligible_country_code="ID", allowed_sources=("test",))
+    assert filter_jobs([eligible, worldwide, restricted, unknown], filters) == [
+        eligible, worldwide, unknown,
+    ]

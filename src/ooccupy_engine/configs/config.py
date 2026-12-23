@@ -35,7 +35,7 @@ from typing      import Any, Literal
 from dataclasses import dataclass, field
 
 LocDir       = Path(__file__).resolve().parents[0]
-SourceType   = Literal["rss", "json", "selenium"]
+SourceType   = Literal["rss", "json", "selenium", "playwright"]
 HttpMethod   = Literal["GET", "POST"]
 
 # Matches ${SOME_NAME} placeholders inside sources.yaml strings.
@@ -190,7 +190,7 @@ class SourceDefaults:
     allowed_source_types     : tuple[str, ...] = ("rss", "json", "selenium")
     allowed_methods          : tuple[str, ...] = ("GET", "POST")
     allowed_pagination_modes : tuple[str, ...] = ("none", "page", "offset", "cursor")
-    allowed_policy_states    : tuple[str, ...] = ("verified", "review_required", "blocked", "unknown")
+    allowed_policy_states    : tuple[str, ...] = ("verified", "owner_approved", "review_required", "blocked", "unknown")
     blocked_policy_states    : tuple[str, ...] = ("blocked", "review_required", "unknown")
 
     @classmethod
@@ -240,7 +240,7 @@ class SourceDefaults:
                     parser,
                     "registry",
                     "allowed_policy_states",
-                    "verified, review_required, blocked, unknown",
+                    "verified, owner_approved, review_required, blocked, unknown",
                 )
             ),
             blocked_policy_states    = _parse_csv(
@@ -288,12 +288,14 @@ class SourceConfig:
     company_selector       : str | None       = None
     link_selector          : str | None       = None
     desc_selector          : str | None       = None
+    browser_config         : dict[str, Any]   = field(default_factory=dict)
     detail_page            : bool             = False
     wait_timeout_sec       : float            = 20.0
     method                 : HttpMethod       = "GET"
     headers                : dict[str, str]   = field(default_factory=dict)
     params                 : dict[str, Any]   = field(default_factory=dict)
     body                   : dict[str, Any]   = field(default_factory=dict)
+    profile_query          : dict[str, Any]   = field(default_factory=dict)
     auth                   : dict[str, Any]   = field(default_factory=dict)
     response_path          : str | None       = None
     field_map              : dict[str, str]   = field(default_factory=dict)
@@ -324,8 +326,10 @@ class SourceConfig:
         WHAT IT CHECKS:
           - requires_env          (single var name).
           - requires_env_all      (list of var names, all must be set).
-          - url_env               (env var that supplies the URL).
           - auth["env"]           (env var that supplies the auth token).
+
+        ``url_env`` is an optional URL override. When absent, the static
+        ``url`` in sources.yaml remains usable and does not make the source unready.
 
         USE CASE:
           - Before polling a source, call this. If it returns a non-empty tuple,
@@ -334,8 +338,6 @@ class SourceConfig:
         names = list(self.requires_env_all)
         if self.requires_env:
             names.append(self.requires_env)
-        if self.url_env:
-            names.append(self.url_env)
         auth_env = self.auth.get("env")
         if isinstance(auth_env, str):
             names.append(auth_env)
@@ -437,10 +439,10 @@ class Settings:
         else:
             resolved_config = root / "configuration.ini"
             if not resolved_config.is_file():
-                # Fallback to the repo-root configuration.ini relative to this module.
-                repo_fallback = Path(__file__).resolve().parent.parent / "configuration.ini"
-                if repo_fallback.is_file():
-                    resolved_config = repo_fallback
+                # The packaged configuration lives beside this module in configs/.
+                package_fallback = Path(__file__).resolve().parent / "configuration.ini"
+                if package_fallback.is_file():
+                    resolved_config = package_fallback
 
         parser = _load_ini_parser(resolved_config)
 
@@ -516,6 +518,8 @@ def _resolve_source_defaults(
     candidate_ini = registry_path.resolve().parent.parent / "configuration.ini"
     if not candidate_ini.is_file():
         candidate_ini = Path.cwd() / "configuration.ini"
+    if not candidate_ini.is_file():
+        candidate_ini = Path(__file__).resolve().parent / "configuration.ini"
     return SourceDefaults.from_ini(_load_ini_parser(candidate_ini))
 
 
@@ -602,8 +606,6 @@ def load_registry(
         environment_ready = environment_ready and all(
             bool(os.getenv(item)) for item in required_env_all
         )
-        if url_env:
-            environment_ready = environment_ready and bool(environment_url)
         if auth_env:
             environment_ready = environment_ready and bool(os.getenv(str(auth_env)))
 
@@ -635,7 +637,9 @@ def load_registry(
         headers   = _as_mapping(row.get("headers"), "headers", name)
         params    = _as_mapping(row.get("params"), "params", name)
         body      = _as_mapping(row.get("body"), "body", name)
+        profile_query = _as_mapping(row.get("profile_query"), "profile_query", name)
         field_map = _as_mapping(row.get("field_map"), "field_map", name)
+        browser_config = _as_mapping(row.get("browser_config"), "browser_config", name)
 
         sources.append(SourceConfig(
             name                   = name,
@@ -656,6 +660,7 @@ def load_registry(
             ),
             link_selector          = str(row["link_selector"]) if row.get("link_selector") else None,
             desc_selector          = str(row["desc_selector"]) if row.get("desc_selector") else None,
+            browser_config         = browser_config,
             detail_page            = bool(row.get("detail_page", False)),
             wait_timeout_sec       = max(
                 defaults.min_wait_timeout_sec,
@@ -665,6 +670,7 @@ def load_registry(
             headers                = {str(key): str(value) for key, value in headers.items()},
             params                 = params,
             body                   = body,
+            profile_query          = profile_query,
             auth                   = auth,
             response_path          = str(row["response_path"]) if row.get("response_path") else None,
             field_map              = {str(key): str(value) for key, value in field_map.items()},

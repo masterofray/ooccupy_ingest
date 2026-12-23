@@ -34,6 +34,7 @@ try:
     from .search    import (SearchFilters,
                             filter_jobs,
                             CandidateProfile,
+                            candidate_search_terms,
                             score_job,
                             build_search_plan)
     from .utils     import (AsyncHttpClient,
@@ -61,6 +62,7 @@ except ImportError:
     from ooccupy_engine.search    import (SearchFilters,
                                           filter_jobs,
                                           CandidateProfile,
+                                          candidate_search_terms,
                                           score_job,
                                           build_search_plan)
     from ooccupy_engine.utils     import (AsyncHttpClient,
@@ -82,7 +84,8 @@ def select_pollable_sources(
     sources      : list[SourceConfig],            # noqa: E203
     source_health: dict[str, dict[str, Any]],
     *,
-    now          : datetime | None = None,        # noqa: E203
+    now                : datetime | None = None,  # noqa: E203
+    search_query_count : int = 1,
 ) -> tuple[list[SourceConfig], dict[str, list[str]]]:
     """Apply server circuit state, minimum poll intervals, and UTC daily budgets."""
     current   = (now or datetime.now(UTC)).astimezone(UTC)  # noqa: E221
@@ -113,7 +116,12 @@ def select_pollable_sources(
         requests_today    = state.get("requests_today", 0)                                     # noqa: E221
         requests_day      = str(state.get("requests_day") or "")[:10]                          # noqa: E221
         pagination        = source.pagination if isinstance(source.pagination, dict) else {}   # noqa: E221
-        reserved_requests = min(20, max(1, int(pagination.get("max_pages", 1))))
+        max_pages = min(20, max(1, int(pagination.get("max_pages", 1))))
+        profile_query = source.profile_query if isinstance(source.profile_query, dict) else {}
+        query_limit = max(1, min(10, int(profile_query.get("max_queries", 1)))) if profile_query else 1
+        if profile_query.get("combine_terms", False):
+            query_limit = 1
+        reserved_requests = min(20, max_pages * min(max(1, search_query_count), query_limit))
 
         if source.max_requests_per_day is None:
             remaining_requests: int | None = None
@@ -218,6 +226,35 @@ def _load_search_filters(path: Path | None) -> SearchFilters:
             extra={"path": str(path), "error": redact_secrets(str(exc))},
         )
         return SearchFilters()
+
+
+def _import_playwright_scraper() -> type[Any] | None:
+    """Lazy import of the optional Playwright ingestion backend."""
+    try:
+        from .scrapers.playwright_browser import PlaywrightScraper
+        return PlaywrightScraper
+    except Exception as exc:
+        logger.warning("PlaywrightScraper unavailable: %s", redact_secrets(str(exc)))
+        return None
+
+
+async def _scrape_playwright_sources(
+    sources: list[SourceConfig],
+    recent_keys: set[tuple[str, str]],
+    artifacts_dir: Path,
+) -> tuple[list[RawJob], list[dict[str, str]], list[dict[str, Any]]]:
+    enabled = [source for source in sources if source.request_ready and source.type == "playwright"]
+    if not enabled:
+        return [], [], []
+    scraper_cls = _import_playwright_scraper()
+    if scraper_cls is None:
+        message = "Playwright scraper module is unavailable"
+        return [], [{"source": item.name, "error": message} for item in enabled], [
+            {"source": item.name, "status": "failure", "item_count": 0, "error": message}
+            for item in enabled
+        ]
+    scraper = scraper_cls(artifacts_dir)
+    return await scraper.scrape_many(enabled, recent_keys)
 
 
 def _import_selenium_scraper() -> type[Any] | None:
@@ -343,9 +380,14 @@ async def run_pipeline(
     candidate_profile     = _load_profile(profile_path or settings.profile_file)  # noqa: E221
     search_filters        = _load_search_filters(filters_path)                 # noqa: E221
     sources, tag_keywords = load_registry(registry_path, settings=settings)
+    profile_search_terms = candidate_search_terms(candidate_profile, limit=4) if candidate_profile else ()
 
     settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
-    enabled_sources = [source for source in sources if source.enabled]
+    enabled_sources = [source for source in sources if source.request_ready]
+    if candidate_profile is None:
+        logger.warning("Candidate profile is missing or invalid; profile-based scoring and source queries are disabled")
+    elif not profile_search_terms:
+        logger.warning("Candidate profile contains no target_titles/search_terms; source queries will use static defaults")
 
     recent_keys   : set[tuple[str, str]]       = set()   # noqa: E203, E221
     applied_urls  : set[str]                   = set()   # noqa: E203, E221
@@ -379,7 +421,9 @@ async def run_pipeline(
             )
             errors.append({"source": "neon-preflight", "error": safe_error})
 
-    active_sources, source_skips = select_pollable_sources(enabled_sources, source_health)
+    active_sources, source_skips = select_pollable_sources(
+        enabled_sources, source_health, search_query_count=max(1, len(profile_search_terms))
+    )
     skipped_by_circuit           = source_skips["circuit"]        # noqa: E221
     skipped_by_poll              = source_skips["poll_interval"]  # noqa: E221
     skipped_by_quota             = source_skips["daily_quota"]    # noqa: E221
@@ -392,6 +436,7 @@ async def run_pipeline(
         logger.warning("Sources skipped by configured daily request quota", extra={"sources": skipped_by_quota})
 
     selenium_sources, selenium_suppressed = filter_selenium_fallbacks(active_sources, sources)
+    playwright_sources = [source for source in active_sources if source.type == "playwright"]
     if selenium_suppressed:
         logger.info(
             "Selenium fallback suppressed because an API/RSS connector exists for the source group",
@@ -402,6 +447,7 @@ async def run_pipeline(
     source_metrics: list[dict[str, Any]] = list()
     http_jobs     : list[RawJob]         = list()  # noqa: E203, E221
     selenium_jobs : list[RawJob]         = list()  # noqa: E203, E221
+    playwright_jobs: list[RawJob]        = list()
 
     try:
         try:
@@ -415,6 +461,7 @@ async def run_pipeline(
                     active_sources,
                     recent_keys,
                     source_states=source_health,
+                    search_terms=profile_search_terms,
                 )
                 source_metrics.extend(scraper.last_metrics)
                 errors.extend(http_errors)
@@ -431,7 +478,15 @@ async def run_pipeline(
         source_metrics.extend(selenium_metrics)
         errors.extend(selenium_errors)
 
-        raw_jobs                        = http_jobs + selenium_jobs                   # noqa: E221
+        playwright_jobs, playwright_errors, playwright_metrics = await _scrape_playwright_sources(
+            playwright_sources,
+            recent_keys,
+            settings.artifacts_dir,
+        )
+        source_metrics.extend(playwright_metrics)
+        errors.extend(playwright_errors)
+
+        raw_jobs                        = http_jobs + selenium_jobs + playwright_jobs  # noqa: E221
         preflight_jobs, preflight_skipped = filter_recent_jobs(raw_jobs, recent_keys)
         digested                        = digest_jobs(preflight_jobs, tag_keywords)   # noqa: E221
 
@@ -604,7 +659,124 @@ async def run_pipeline(
                 logger.warning("APPLIER_API_KEY not set; ingestion completed without assistant digest")
 
         duration_ms = int((datetime.now(UTC) - started).total_seconds() * 1000)
+        metric_by_source = {str(item.get("source")): item for item in source_metrics}
+        error_by_source = {str(item.get("source")): str(item.get("error", "Source request failed")) for item in errors}
+        skipped_status = {
+            **{name: "skipped_circuit" for name in skipped_by_circuit},
+            **{name: "skipped_poll_interval" for name in skipped_by_poll},
+            **{name: "skipped_daily_quota" for name in skipped_by_quota},
+        }
+        source_rows: list[dict[str, Any]] = []
+        for source in sources:
+            metric = metric_by_source.get(source.name, {})
+            missing = list(source.missing_environment)
+            if missing:
+                status = "missing_environment"
+                reason = "Missing required environment variables: " + ", ".join(missing)
+            elif source.policy_status in source.blocked_policy_states:
+                status = "policy_review_required" if source.policy_status == "review_required" else "policy_blocked"
+                reason = source.disabled_reason or f"Source policy status is {source.policy_status}"
+            elif not source.enabled:
+                status = "disabled_in_registry"
+                reason = source.disabled_reason or "Source is disabled in config/sources.yaml"
+            elif source.name in skipped_status:
+                status = skipped_status[source.name]
+                reason = "Not polled due to backend circuit, interval, or daily request quota"
+            elif metric.get("status") == "needs_human":
+                status = "needs_human"
+                reason = error_by_source.get(source.name) or str(metric.get("error", "Human review required"))
+            elif metric.get("status") == "failure" or source.name in error_by_source:
+                status = "failed"
+                reason = error_by_source.get(source.name) or str(metric.get("error", "Source request failed"))
+            elif metric.get("status") in {"success", "empty"} and int(metric.get("item_count", 0)) == 0:
+                status = "empty_results"
+                reason = "Provider responded, but no job records were parsed for this query"
+            elif metric.get("status") == "success":
+                status = "success"
+                reason = None
+            elif source.request_ready and source.name in {item.name for item in active_sources}:
+                status = "not_polled"
+                reason = "Source was active but did not emit a scrape metric"
+            else:
+                status = "not_polled"
+                reason = "Source was not polled in this run"
+            source_rows.append({
+                "name": source.name,
+                "adapter": source.adapter,
+                "enabled": bool(source.enabled),
+                "request_ready": bool(source.request_ready),
+                "policy_status": source.policy_status,
+                "missing_environment": missing,
+                "status": status,
+                "reason": reason,
+                "item_count": int(metric.get("item_count", 0)),
+                "http_status": metric.get("http_status"),
+                "request_count": int(metric.get("request_count", 0)),
+                "pages_fetched": int(metric.get("pages_fetched", 0)),
+                "query_count": int(metric.get("query_count", 0)),
+            })
+
+        attempted_rows = [row for row in source_rows if row["status"] in {"success", "empty_results", "failed", "needs_human"}]
+        successful_rows = [row for row in attempted_rows if row["status"] in {"success", "empty_results"}]
+        failed_rows = [row for row in attempted_rows if row["status"] == "failed"]
+        human_review_rows = [row for row in attempted_rows if row["status"] == "needs_human"]
+        ready_count = sum(1 for source in sources if source.request_ready)
+        if ready_count == 0:
+            health_verdict = "DEGRADED_NO_READY_SOURCES"
+        elif attempted_rows and len(failed_rows) == len(attempted_rows):
+            health_verdict = "DEGRADED_ALL_SOURCES_FAILED"
+        elif failed_rows:
+            health_verdict = "DEGRADED_PARTIAL_SOURCE_FAILURE"
+        elif human_review_rows:
+            health_verdict = "DEGRADED_HUMAN_REVIEW"
+        elif len(raw_jobs) == 0 and attempted_rows:
+            health_verdict = "EMPTY_RESULTS"
+        elif not attempted_rows:
+            health_verdict = "NO_SOURCES_POLLED"
+        else:
+            health_verdict = "HEALTHY"
+
+        diagnostics_payload = {
+            "generated_at": datetime.now(UTC).isoformat(),
+            "health_verdict": health_verdict,
+            "profile_available": candidate_profile is not None,
+            "profile_search_terms": list(profile_search_terms),
+            "sources_configured": len(sources),
+            "sources_ready": ready_count,
+            "sources_active": len(active_sources),
+            "sources_attempted": len(attempted_rows),
+            "sources_succeeded": len(successful_rows),
+            "sources_failed": len(failed_rows),
+            "sources_needs_human": len(human_review_rows),
+            "raw_jobs_fetched": len(raw_jobs),
+            "jobs_after_digest": len(applied_filtered),
+            "source_errors": errors,
+            "sources": source_rows,
+        }
+        diagnostics_path = settings.artifacts_dir / "source_diagnostics.json"
+        try:
+            diagnostics_path.write_text(json.dumps(diagnostics_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as exc:
+            logger.warning("Could not write source diagnostics artifact: %s", redact_secrets(str(exc)))
+
+        if health_verdict.startswith("DEGRADED") or health_verdict in {"EMPTY_RESULTS", "NO_SOURCES_POLLED"}:
+            logger.warning("Source ingestion health verdict: %s", health_verdict, extra={
+                "sources_ready": ready_count, "sources_attempted": len(attempted_rows),
+                "sources_failed": len(failed_rows), "raw_jobs_fetched": len(raw_jobs),
+                "diagnostics": str(diagnostics_path),
+            })
+
         return {
+            "health_verdict"               : health_verdict,
+            "sources_configured"           : len(sources),
+            "sources_ready"                : ready_count,
+            "sources_active"               : len(active_sources),
+            "sources_attempted"            : len(attempted_rows),
+            "sources_failed"               : len(failed_rows),
+            "sources_needs_human"          : len(human_review_rows),
+            "profile_available"            : candidate_profile is not None,
+            "profile_search_terms"          : list(profile_search_terms),
+            "source_diagnostics"            : str(diagnostics_path),
             "sources_enabled"              : len(enabled_sources),                                                   # noqa: E203
             "sources_quarantined"          : len(skipped_by_circuit),                                                  # noqa: E203
             "sources_skipped_poll_interval": len(skipped_by_poll),
@@ -614,6 +786,8 @@ async def run_pipeline(
             "daily_quota_skipped_names"    : skipped_by_quota,                                                         # noqa: E203
             "selenium_suppressed_by_api_rss": len(selenium_suppressed),
             "selenium_suppressed_names"    : selenium_suppressed,                                                      # noqa: E203
+            "playwright_sources_polled"    : len(playwright_metrics),
+            "playwright_jobs_fetched"      : len(playwright_jobs),
             "raw_fetched"                  : len(raw_jobs),                                                            # noqa: E203
             "preflight_skipped"            : preflight_skipped,                                                        # noqa: E203
             "skipped_applied"              : skipped_applied,                                                          # noqa: E203
@@ -662,8 +836,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         # A live run that could not write to Neon must never look green in GitHub Actions.
         logger.error("Neon ingestion failed; failing the run so the problem is visible")
         return 1
-    effective_sources = max(1, summary["sources_enabled"] - summary.get("sources_quarantined", 0))
-    return 0 if summary["source_errors"] < effective_sources else 1
+    if summary.get("health_verdict") == "DEGRADED_NO_READY_SOURCES":
+        logger.error("No job source is ready. Check artifacts/source_diagnostics.json and GitHub variables/secrets.")
+        return 1
+    if summary.get("health_verdict") == "DEGRADED_ALL_SOURCES_FAILED":
+        logger.error("Every attempted job source failed; this run must not report success.")
+        return 1
+    if summary.get("health_verdict") == "EMPTY_RESULTS":
+        logger.error("No job records were fetched; inspect artifacts/source_diagnostics.json before treating this run as successful.")
+        return 2
+    if summary.get("health_verdict") == "DEGRADED_PARTIAL_SOURCE_FAILURE":
+        logger.error("One or more attempted job sources failed; inspect artifacts/source_diagnostics.json.")
+        return 3
+    if summary.get("health_verdict") == "DEGRADED_HUMAN_REVIEW":
+        logger.error("A browser source requires human review; inspect artifacts/source_diagnostics.json and screenshots.")
+        return 5
+    if summary.get("health_verdict") == "NO_SOURCES_POLLED":
+        logger.error("No source was polled (all were skipped or unavailable); inspect poll intervals and source diagnostics.")
+        return 4
+    return 1 if summary.get("ingest_failed") else 0
 
 
 if __name__ == "__main__":

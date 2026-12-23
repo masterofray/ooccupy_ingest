@@ -27,6 +27,7 @@ from ..configs.jobapplyconf import (
     DB_COMMAND_TIMEOUT_SEC,
     DB_MAX_SIZE,
     DB_MIN_SIZE,
+    validate_database_url,
 )
 
 try:  # pragma: no cover
@@ -37,6 +38,19 @@ except ImportError:  # pragma: no cover
 
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _safe_db_error(exc: Exception, max_len: int = 180) -> str:
+    """Avoid leaking credential-bearing DSNs from driver exceptions."""
+    import re
+
+    text = re.sub(
+        r"(?i)(postgres(?:ql)?://)[^@/\s]+@",
+        r"\1[REDACTED]@",
+        str(exc),
+    )
+    text = re.sub(r"(?i)(password|token|api[_-]?key)=([^&\s]+)", r"\1=[REDACTED]", text)
+    return text[:max_len]
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,16 +75,17 @@ class Database:
     async def connect(cls, url: str) -> Database:
         if asyncpg is None:
             raise RuntimeError("asyncpg is not installed; cannot connect to the database.")
-        if not url or not url.strip():
+        validated_url = validate_database_url(url)
+        if not validated_url:
             raise ValueError("Database URL is required")
 
         pool_kwargs: dict[str, Any] = {
-            "dsn": url,
+            "dsn": validated_url,
             "min_size": DB_MIN_SIZE,
             "max_size": DB_MAX_SIZE,
             "command_timeout": DB_COMMAND_TIMEOUT_SEC,
         }
-        if "-pooler" in url:
+        if "-pooler" in validated_url:
             pool_kwargs["statement_cache_size"] = 0
             logger.info("Detected Neon pooler; statement cache disabled.")
 
@@ -244,6 +259,103 @@ class Database:
             )
         except Exception as exc:
             logger.warning("Could not record provider failure for %r: %s", provider, exc)
+
+    async def has_application_attempt(self, *, job_id: str = "", job_url: str) -> bool:
+        """Check both the attempt ledger and confirmed application archive."""
+        if not job_url.strip():
+            return False
+        try:
+            row = await self._pool.fetchrow(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM application_attempts WHERE job_url = $1
+                    UNION ALL
+                    SELECT 1 FROM applied_jobs
+                    WHERE job_url = $1 OR ($2 <> '' AND job_id = $2)
+                ) AS already_recorded
+                """,
+                job_url,
+                job_id,
+            )
+            return bool(row and row["already_recorded"])
+        except Exception as exc:
+            logger.warning("Could not check application idempotency ledger: %s", _safe_db_error(exc))
+            raise
+
+    async def count_application_attempts_since(self, since: datetime) -> int:
+        """Count persisted submission intents since a UTC cutoff."""
+        try:
+            row = await self._pool.fetchrow(
+                """
+                SELECT COUNT(*) AS attempt_count
+                FROM application_attempts
+                WHERE created_at >= $1
+                  AND status IN ('SUBMISSION_INTENT', 'SUBMITTED_CONFIRMED', 'SUBMITTED_UNCONFIRMED')
+                """,
+                since,
+            )
+            return int(row["attempt_count"] if row else 0)
+        except Exception as exc:
+            logger.warning("Could not count daily application attempts: %s", _safe_db_error(exc))
+            raise
+
+    async def record_application_attempt(
+        self,
+        *,
+        job_id: str,
+        job_url: str,
+        title: str,
+        company: str,
+        ats: str,
+        status: str,
+        reason: str = "",
+        confidence: float = 0.0,
+        metadata: dict[str, Any] | None = None,
+        create_only: bool = False,
+    ) -> bool:
+        """Persist attempt intent / outcome separately from confirmed applied jobs."""
+        allowed_statuses = {
+            "SUBMISSION_INTENT", "SUBMITTED_CONFIRMED", "SUBMITTED_UNCONFIRMED",
+            "NEEDS_HUMAN", "DRY_RUN_OK", "FAILED", "SKIPPED",
+        }
+        if status not in allowed_statuses:
+            raise ValueError(f"Unsupported application attempt status: {status}")
+        if not job_url.strip():
+            return False
+        try:
+            if create_only:
+                row = await self._pool.fetchrow(
+                    """
+                    INSERT INTO application_attempts
+                      (job_id, job_url, title, company, ats, status, reason, confidence, metadata)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::JSONB)
+                    ON CONFLICT (job_url) DO NOTHING
+                    RETURNING attempt_id
+                    """,
+                    job_id or None, job_url, title, company, ats, status,
+                    reason[:500], confidence, json.dumps(metadata or {}),
+                )
+                return bool(row)
+            row = await self._pool.fetchrow(
+                """
+                INSERT INTO application_attempts
+                  (job_id, job_url, title, company, ats, status, reason, confidence, metadata)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::JSONB)
+                ON CONFLICT (job_url) DO UPDATE SET
+                  status = EXCLUDED.status,
+                  reason = EXCLUDED.reason,
+                  confidence = EXCLUDED.confidence,
+                  metadata = application_attempts.metadata || EXCLUDED.metadata,
+                  updated_at = NOW()
+                RETURNING attempt_id
+                """,
+                job_id or None, job_url, title, company, ats, status,
+                reason[:500], confidence, json.dumps(metadata or {}),
+            )
+            return bool(row)
+        except Exception as exc:
+            logger.warning("Could not persist application attempt status=%s: %s", status, _safe_db_error(exc))
+            return False
 
     async def save_applied_job(
         self,

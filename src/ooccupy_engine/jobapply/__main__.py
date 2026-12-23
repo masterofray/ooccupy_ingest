@@ -37,6 +37,8 @@ from ..configs.jobapplyconf import (
     SENSITIVE_URI_RE,
     load_config,
     load_ollama_agent_config,
+    load_submit_config,
+    STRICT_MODE_DEFAULT,
     load_tracker_path,
 )
 from ..agentic import run_agent_pipeline
@@ -73,6 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
     plan_parser.add_argument("--no-covers", action="store_true")
     plan_parser.add_argument("--no-db", action="store_true")
     plan_parser.add_argument("--resume-timeout", type=float, default=DEFAULT_RESUME_TIMEOUT_SEC)
+    plan_parser.add_argument("--strict", action="store_true", help="Exit non-zero when health is degraded.")
 
     # agent (new Ollama Agentic AI subcommand)
     agent_parser = sub.add_parser(
@@ -87,23 +90,23 @@ def _build_parser() -> argparse.ArgumentParser:
     agent_parser.add_argument("--ollama-url", default=None, help="Ollama tunnel URL (Colab/Kaggle).")
     agent_parser.add_argument("--ollama-model", default=None, help="Ollama model name.")
     agent_parser.add_argument("--no-covers", action="store_true")
+    agent_parser.add_argument("--strict", action="store_true", help="Exit non-zero when the agent run is degraded.")
 
     # fill (semi-auto Playwright ATS form filler)
     fill_parser = sub.add_parser(
         "fill",
-        help="Open APPLY_READY kits in Playwright, fill ATS forms, and pause before Submit.",
+        help="Validate and optionally submit allowlisted ATS applications (three opt-ins required).",
     )
     fill_parser.add_argument("--profile", type=Path, default=None)
     fill_parser.add_argument("--kits-dir", type=Path, default=Path("artifacts/jobapply/agent_kits"))
     fill_parser.add_argument("--kit-file", type=Path, default=None)
     fill_parser.add_argument("--resume-file", type=Path, default=None)
     fill_parser.add_argument("--screenshots-dir", type=Path, default=None)
-    fill_parser.add_argument("--ollama-url", default=os.getenv("OLLAMA_BASE_URL", ""))
-    fill_parser.add_argument("--ollama-model", default=os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct"))
-    fill_parser.add_argument("--max-jobs", type=int, default=5)
-    fill_parser.add_argument("--headless", action="store_true")
-    fill_parser.add_argument("--dry-run", action="store_true")
-    fill_parser.add_argument("--no-prompt", action="store_true")
+    fill_parser.add_argument("--max-jobs", type=int, default=None)
+    fill_parser.add_argument("--headed", action="store_true", help="Show Chromium; default is headless.")
+    fill_parser.add_argument("--dry-run", action="store_true", help="Force dry-run, even when all opt-ins are set.")
+    fill_parser.add_argument("--submit", action="store_true", help="Third explicit opt-in; also requires config and JOBAPPLY_ALLOW_SUBMIT=true.")
+    fill_parser.add_argument("--strict", action="store_true", help="Exit non-zero for degraded submission runs.")
 
     # stats
     stats_parser = sub.add_parser("stats", help="Print tracker statistics.")
@@ -243,6 +246,9 @@ async def _command_plan_async(args: argparse.Namespace) -> int:
                 gemini_api_key=config.gemini_api_key,
                 openrouter_model=config.openrouter_model,
                 gemini_model=config.gemini_model,
+                xai_api_key=config.xai_api_key,
+                xai_model=config.xai_model,
+                provider_order=config.provider_order,
                 database=database,
                 ollama_base_url=config.ollama_base_url if has_ollama_env else None,
                 ollama_model=config.ollama_model,
@@ -269,6 +275,14 @@ async def _command_plan_async(args: argparse.Namespace) -> int:
     written = write_plan(plan, config.output_dir, resume_status=resume_status)
     tracker.save()
 
+    health_reasons: list[str] = []
+    if not config.profile_data:
+        health_reasons.append("candidate_profile_missing_or_empty")
+    if not plan.packets:
+        health_reasons.append("zero_scored_jobs")
+    if config.cover_letter_enabled and plan.packets and not any(p.cover_letter for p in plan.packets):
+        health_reasons.append("all_cover_letters_failed")
+    health = {"verdict": "DEGRADED" if health_reasons else "HEALTHY", "reasons": health_reasons}
     print(
         json.dumps(
             {
@@ -283,13 +297,15 @@ async def _command_plan_async(args: argparse.Namespace) -> int:
                     "reason": resume_status.reason,
                 },
                 "cover_letters": cover_summary,
-                "applications_submitted": 0,
+                "submission_mode": "separate three-gate opt-in fill command; planning never submits",
+                "health": health,
                 "artifacts": {name: str(path) for name, path in written.items()},
             },
             ensure_ascii=False,
-        )
+        ),
+        flush=True,
     )
-    return 0
+    return 1 if (args.strict or STRICT_MODE_DEFAULT) and health_reasons else 0
 
 
 async def _command_agent_async(args: argparse.Namespace) -> int:
@@ -340,8 +356,19 @@ async def _command_agent_async(args: argparse.Namespace) -> int:
             if db is not None:
                 await db.close()
 
-    print(json.dumps(summary, ensure_ascii=False))
-    return 0
+    health_reasons: list[str] = []
+    if not app_config.profile_data:
+        health_reasons.append("candidate_profile_missing_or_empty")
+    if summary.get("status") != "completed":
+        health_reasons.append("agent_unreachable_or_run_incomplete")
+    if summary.get("status") == "completed" and not int(summary.get("processed", 0) or 0):
+        health_reasons.append("zero_scored_jobs")
+    summary["health"] = {
+        "verdict": "DEGRADED" if health_reasons else "HEALTHY",
+        "reasons": health_reasons,
+    }
+    print(json.dumps(summary, ensure_ascii=False), flush=True)
+    return 1 if (args.strict or STRICT_MODE_DEFAULT) and health_reasons else 0
 
 
 async def _command_mark_async(args: argparse.Namespace) -> int:
@@ -388,35 +415,58 @@ async def _command_mark_async(args: argparse.Namespace) -> int:
 
 
 async def _command_fill_async(args: argparse.Namespace) -> int:
-    from .browser_fill import run_browser_fill
+    """Run the fail-closed allowlisted ATS submitter (dry-run unless triple opted-in)."""
+    from .submitter import run_submitter
 
-    tracker_path = load_tracker_path(args.profile)
-    reports = await run_browser_fill(
-        kits_dir=args.kits_dir,
-        tracker_path=tracker_path,
-        kit_file=args.kit_file,
-        resume_file=args.resume_file,
-        screenshot_dir=args.screenshots_dir,
-        ollama_url=args.ollama_url,
-        ollama_model=args.ollama_model,
-        headless=args.headless,
-        dry_run=args.dry_run,
-        interactive=not args.no_prompt,
-        max_jobs=args.max_jobs,
+    app_config = load_config(profile=args.profile)
+    submit_config = load_submit_config()
+    tracker = ApplicationTracker(app_config.tracking_file)
+    real_opt_in = (
+        submit_config.enabled
+        and os.getenv("JOBAPPLY_ALLOW_SUBMIT", "").strip().casefold() == "true"
+        and bool(args.submit)
+        and not args.dry_run
     )
-    print(
-        json.dumps(
-            {
-                "stage": "fill",
-                "processed": len(reports),
-                "submitted_confirmed": sum(1 for r in reports if r.submitted_confirmed),
-                "reports": [r.to_dict() for r in reports],
-            },
-            indent=2,
-            ensure_ascii=False,
+
+    database: Database | None = None
+    if real_opt_in and app_config.database_url:
+        database = await Database.connect(app_config.database_url)
+    try:
+        reports = await run_submitter(
+            kits_dir=args.kits_dir,
+            tracker=tracker,
+            config=submit_config,
+            database=database,
+            cli_submit=args.submit,
+            dry_run=args.dry_run,
+            kit_file=args.kit_file,
+            resume_file=args.resume_file,
+            screenshots_dir=args.screenshots_dir,
+            max_jobs=args.max_jobs if args.max_jobs is not None else submit_config.max_per_run,
+            headless=not args.headed,
+            resume_url=app_config.resume_url,
         )
-    )
-    return 0
+    finally:
+        if database is not None:
+            await database.close()
+
+    summary = {
+        "stage": "submit",
+        "mode": "submit" if real_opt_in else "dry_run",
+        "processed": len(reports),
+        "outcomes": {
+            name: sum(1 for report in reports if report.outcome == name)
+            for name in (
+                "SUBMITTED_CONFIRMED", "SUBMITTED_UNCONFIRMED", "NEEDS_HUMAN",
+                "DRY_RUN_OK", "FAILED", "SKIPPED",
+            )
+        },
+        "reports": [report.to_dict() for report in reports],
+    }
+    print(json.dumps(summary, indent=2, ensure_ascii=False), flush=True)
+    strict_mode = bool(args.strict or STRICT_MODE_DEFAULT)
+    degraded = any(report.outcome in {"FAILED", "NEEDS_HUMAN"} for report in reports)
+    return 1 if strict_mode and degraded else 0
 
 
 def _command_stats(args: argparse.Namespace) -> int:
@@ -436,6 +486,12 @@ def _command_stats(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True, write_through=True)
+            except (OSError, ValueError):
+                pass
     raw_args = list(argv if argv is not None else sys.argv[1:])
     if not raw_args or raw_args[0] not in KNOWN_SUBCOMMANDS:
         if not raw_args or raw_args[0] not in ("-h", "--help"):

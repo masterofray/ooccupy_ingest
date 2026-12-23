@@ -1,81 +1,80 @@
-# Source catalog and policy notes
+# OOCCupy source catalog and operating notes
 
-This document explains the 35 portal/aggregator/ATS sources supplied for the integration update. The active registry currently contains **43 entries**: these 35 plus 8 disabled compatibility entries migrated from the earlier repositories.
+This file explains the active and intentionally gated sources in `config/sources.yaml`. A configured source is not automatically a guaranteed source: check `artifacts/source_diagnostics.json` after each run. Never infer successful ingestion from a green workflow badge alone.
 
-The registry is deliberately conservative. It is not a blanket legal opinion, and an endpoint being public does not grant permission to republish job content, operate a competing job board, or bypass provider terms. The default use case is a private candidate digest and matching workflow. Every record retains a source name, canonical job-page URL, application URL when supplied, attribution metadata, policy URL, and usage scope.
+## Active and credentialed sources
 
-## Active by default
+| Source | Readiness | Query / region behavior | Notes |
+|---|---|---|---|
+| Remote OK | Public JSON API | Full remote feed | Retain original listing URL and required source attribution. |
+| Remotive | Public JSON API | Full remote feed | Its feed can be curated/rate-limited; keep the original link and attribution. |
+| Himalayas | Free public JSON API; no key required | Search by profile keyword and `country=ID`, up to two pages per query | Read country/timezone restrictions. Use `applicationLink` unchanged for Apply and credit Himalayas in the private app. Do not syndicate its records to another job aggregator. [Official API docs](https://himalayas.app/api). |
+| We Work Remotely | Public RSS | All remote postings | The official RSS page explicitly permits feed use with attribution. Preserve the WWR listing link and route Apply through WWR. Its API terms also contain restrictions on copying/storing data, so keep the use private and check the current policy before using a persistent or public mirror. [RSS feed](https://weworkremotely.com/remote-job-rss-feed) · [API terms](https://weworkremotely.com/api-terms-and-guidelines). |
+| Jobicy | Public JSON API; no key required | `geo=apac,anywhere`, profile-derived tag alternatives, cursor pagination | Up to 100 jobs/page, but the public feed has a 7-day window and a publication delay. Location text is normalized into country/region metadata where possible. Keep Jobicy attribution and apply URLs. [Official API](https://github.com/Jobicy/remote-jobs-api). |
+| RemoteYeah | Public RSS; no key required | All remote engineering jobs | Added as owner-approved personal RSS consumption. Preserve source attribution and original URLs. Feed is documented by RemoteYeah as free and public; re-check terms if changing from personal digest to redistribution. [Official feeds](https://remoteyeah.com/rss-feeds). |
+| Dev Remotely | Public RSS; no key required | Worldwide technical feed, skills include AI/ML, data and Python | A focused worldwide remote feed; preserve source and original links. [Official feeds](https://devremotely.com/feeds). |
+| Arbeitnow | Public JSON API; no token | Full feed, up to 300/page | Europe-focused, so results may be low for an Indonesia-based search. `ARBEITNOW_API` is an optional URL override, not a required secret. [API docs](https://www.arbeitnow.com/blog/job-board-api). |
+| Adzuna | Requires `ADZUNA_APP_ID` + `ADZUNA_APP_KEY` | Profile-derived keywords; currently `gb` region | UK endpoint; it does not provide local Indonesia coverage through this configuration. Response is parsed from `results`. [API docs](https://developer.adzuna.com/docs/search). |
+| Findwork | Requires `FINDWORK_API_KEY` | Up to four profile-derived `search` queries | Uses `Authorization: Token ...`; `FINDWORK_LINK` is an optional endpoint override. Verify account quota/current terms. `owner_approved` means owner-approved private-digest use, not provider endorsement. [Developer docs](https://findwork.dev/developers/). |
+| Reed | Requires `REED_API_KEY` | Up to four profile-derived `keywords` queries; UK only | Basic auth uses key as username and empty password. The API response is a top-level JSON list. [API docs](https://www.reed.co.uk/developers/jobseeker). |
+| Jooble | Requires `JOOBLE_API_URL` Secret | Indonesia regional API, profile-derived `remote ...` query, two pages/query | Free tier is 100 requests/day per country-specific key and resets at midnight UTC. Current config polls every 6 hours, up to four queries × two pages per run (max 8 requests/run). Set the Secret to the complete regional URL, e.g. `https://id.jooble.org/api/<KEY>`. Never print it. [Official API docs](https://help.jooble.org/en/support/solutions/articles/60001448238-rest-api-documentation). |
 
-| Registry id | Access | Endpoint | Schedule / limit | Notes |
-|---|---|---|---|---|
-| `remoteok` | JSON API | `https://remoteok.com/api` | Hourly; 24 requests/day | Public endpoint. Keep Remote OK attribution and link back to the original posting. |
-| `remotive` | JSON API | `https://remotive.com/api/remote-jobs` | Every 6 hours; max 4/day | Feed is delayed (up to 24 hours). Credit Remotive and link to the original. Do not syndicate its postings to third-party job boards. |
-| `himalayas` | JSON API | `https://himalayas.app/jobs/api` | Daily; max 5 pages/day; 20 rows/page | Uses `nextCursor`. `guid` is the job page identity; `applicationLink` is the Apply destination. Preserve country and timezone restrictions and Himalayas attribution. |
-| `weworkremotely-all` | RSS | `https://weworkremotely.com/remote-jobs.rss` | Hourly; 24 requests/day | Official RSS feed; display source attribution and link back. Category RSS feeds are present as disabled legacy entries. |
-| `jobicy-api` | JSON API | `https://jobicy.com/api/jobs` | Hourly; up to 4 pages/run; 24/day | Current API contract uses cursor pagination. Retain Jobicy attribution and source URL. The adapter uses the documented current endpoint, not the older `/api/v2/remote-jobs` path. |
+### Enabled versus intentionally gated legacy sources
 
-The hourly GitHub workflow is only a scheduler wake-up. Per-source poll intervals and daily request budgets decide whether a provider is actually contacted.
+The following records remain in `config/sources.yaml` as explicit connectors; they are not deleted. A disabled flag or policy gate is not a judgement that the portal is useless. It means the endpoint, current reuse permission, location semantics or account requirements need confirmation before an automated collector starts making requests.
 
-## Remaining sources from the supplied list
+| Source | Current status | Reason / next step |
+|---|---|---|
+| Working Nomads | `enabled: false`, `review_required` | The old `/api/exposed_jobs/` endpoint is not backed by a current official developer contract in this repo. Working Nomads' free seeker access is not the same as an API licence. Do not treat a discovered backend endpoint as permission. Use its free job board and alerts manually until the API terms are confirmed. [FAQ](https://www.workingnomads.com/faq). |
+| NoDesk | `enabled: false`, `review_required` | The older RSS path in the repo is not yet verified. NoDesk has free editorial/newsletter content, but that alone does not establish a supported scrape endpoint. |
+| Jobspresso | Not integrated | Its worldwide and Asia-Pacific pages are useful for manual searches. Its Terms grant only temporary personal, non-commercial viewing and prohibit copying/transferring materials; therefore this app must not ingest the listings using Playwright or an undocumented feed. [Worldwide jobs](https://jobspresso.co/remote-jobs-worldwide/) · [Asia-Pacific jobs](https://jobspresso.co/remote-jobs-asia-pacific/) · [Terms](https://jobspresso.co/terms-and-conditions/). |
 
-These are registered but disabled until their current endpoint, response schema, terms, credentials, and use scope have been checked. `review_required` means the code will not make a request even if `enabled: true` is accidentally set.
+## Free remote-job search options for an Indonesia-based candidate
 
-| # | Registry id | Access | Endpoint in registry | Current gate / integration note |
-|---:|---|---|---|---|
-| 6 | `jobicy-rss` | RSS | `https://jobicy.com/jobs/feed` | Disabled because the Jobicy API is preferred for this source group. |
-| 7 | `arbeitnow` | JSON API | `https://www.arbeitnow.com/api/job-board-api` | Review provider terms and payload before activation. |
-| 8 | `workingnomads` | JSON API | `https://www.workingnomads.com/api/exposed_jobs/` | Review current API availability and payload before activation. |
-| 9 | `nodesk` | RSS | `https://nodesk.co/remote-jobs/rss/` | Review feed availability and use terms. |
-| 10 | `remoteco` | RSS | `https://remote.co/remote-jobs/rss/` | **Blocked.** Current Remote.co terms prohibit aggregation/copying without express written permission. Do not enable without that permission. |
-| 11 | `remotejobslibrary` | RSS | `https://www.remotejobslibrary.com/rss` | Verify exact feed URL and applicable terms. |
-| 12 | `remoteyeah` | RSS | `https://remoteyeah.com/rss.xml` | The configured `.xml` endpoint differs from the `.rss` URL supplied; verify live feed before activation. |
-| 13 | `remoteonly` | RSS | `https://remoteonly.io/rss` | Verify feed availability and terms. |
-| 14 | `seoulstart` | RSS | `https://seoulstart.com/jobs/remote/rss` | Verify feed availability and regional coverage. |
-| 15 | `hn-who-is-hiring` | Algolia JSON API | `https://hn.algolia.com/api/v1/search_by_date` | Heuristic parser for monthly HN hiring comments; output must be reviewed for false positives. |
-| 16 | `aidevjobs` | RSS | `https://aidevjobs.io/rss` | The supplied source also mentioned REST/MCP; verify exact official endpoints and permission first. |
-| 17 | `adzuna` | JSON API | Country-specific `/v1/api/jobs/{country}/search/{page}` | Requires `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`; confirm quota, attribution, and country URL before enabling. |
-| 18 | `jooble` | JSON API (POST) | `https://jooble.org/api/{api_key}` | Configure the full regional URL in `JOOBLE_API_URL`; never put the key directly in the committed YAML. Review regional terms and daily quota. |
-| 19 | `careerjet` | JSON API | `https://search.api.careerjet.net/v4/query` | Requires `CAREERJET_API_KEY` and `CAREERJET_USER_IP`; uses Basic authentication. Confirm publisher account terms and request parameters. |
-| 20 | `findwork` | JSON API | `https://findwork.dev/api/jobs/` | Requires `FINDWORK_API_KEY`; confirm the current token format, endpoint, and terms. |
-| 21 | `themuse` | JSON API | `https://www.themuse.com/api/public/jobs` | Verify current API v2 contract, key requirements and content-use terms. |
-| 22 | `reed` | JSON API | `https://www.reed.co.uk/api/1.0/search` | Requires `REED_API_KEY`; UK-centric. Confirm remote filters and API license. |
-| 23 | `jobspipe` | JSON API (POST) | `https://api.jobspipe.dev/v1/jobs/search` | Credit/metered API, not assumed to be a free unlimited feed. Requires `JOBSPIPE_API_KEY` and budget approval. |
-| 24 | `eures` | Web/search page | EURES search-results page | The supplied URL is a search page, not a verified machine-readable API. Keep disabled until a supported API/feed is documented. |
-| 25 | `jobtech-sweden` | JSON API | `https://jobsearch.api.jobtechdev.se/search` | Official Swedish job-search API candidate; verify current data contract and remote fields. |
-| 26 | `mycareersfuture` | JSON API | `https://api.mycareersfuture.gov.sg/v2/jobs` | Verify current public API contract, access and Singapore-specific constraints. |
-| 27 | `nyc-opendata` | JSON/Open Data | `https://data.cityofnewyork.us/resource/kpav-sd4t.json` | Public government dataset; not remote-first. Enable only if public-sector/onsite roles are in scope. |
+These are useful starting points, not guarantees that every listing accepts applicants residing in Indonesia. “Remote” can still mean remote only within a country, tax jurisdiction, or time zone. Check the job's country eligibility, employment type, overlap hours, and right-to-work requirements before investing time in an application.
 
-## Employer-direct ATS connectors
+- **Integrated public feeds/APIs:** [Himalayas](https://himalayas.app/jobs), [Jobicy](https://jobicy.com/jobs), [Remote OK](https://remoteok.com/), [Remotive](https://remotive.com/remote-jobs), [We Work Remotely](https://weworkremotely.com/), [RemoteYeah](https://remoteyeah.com/), and [Dev Remotely](https://devremotely.com/). These are free to browse; the repository uses the documented public API/RSS paths where available and preserves source/application links.
+- **Jooble:** [Indonesia job search](https://id.jooble.org/) plus the regional API when `JOOBLE_API_URL` is configured. The free API quota is 100 requests/day per country-specific key; this project reserves no more than eight requests per run.
+- **Manual worldwide/APAC searches:** [Jobspresso Worldwide](https://jobspresso.co/remote-jobs-worldwide/) and [Jobspresso Asia-Pacific](https://jobspresso.co/remote-jobs-asia-pacific/). Do not import/copy those pages into the app because its current terms restrict copying and transferring listing content.
+- **Manual additional board:** [Working Nomads](https://www.workingnomads.com/jobs) remains a free job-seeker search/alert option, but its old undocumented `/api/exposed_jobs/` endpoint is not enabled as an automated collector.
 
-These are **templates**, not global ATS crawlers. Duplicate one entry per employer, replace the board token/tenant/site slug, set `company_name`, verify the employer career page, and use a slow polling interval. Never enable a placeholder URL.
+Do not assume “worldwide” includes Indonesia without reading the employer's actual eligibility statement. A role labelled APAC may still exclude Indonesia, and a “remote” role may require residence in the US, UK, EU, or another country.
+| Remote.co | `blocked` | Its current terms prohibit aggregation/copying without express consent. |
+| Remote Jobs Library, RemoteOnly, SeoulStart, AI Dev Jobs, Jobspr​esso legacy RSS | `review_required` or legacy | Kept in the registry but not polled until their current official feeds, reuse permissions and regional coverage are verified. |
+| Careerjet | `enabled: false`, `review_required` | Requires API key, valid user IP, user agent and referer. Configure `CAREERJET_API_KEY`, `CAREERJET_USER_IP`, and `CAREERJET_REFERER`; confirm publisher account and personal-digest permission. |
+| JobsPipe | Disabled / metered | Not a free public feed. Do not enable unless its request credits/billing are understood. |
 
-| # | Registry id | Endpoint pattern | State |
-|---:|---|---|---|
-| 28 | `greenhouse-company-template` | `https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs` | Disabled template; public job board API. |
-| 29 | `lever-company-template` | `https://api.lever.co/v0/postings/{site}?mode=json` | Disabled template; public postings API. |
-| 30 | `ashby-company-template` | `https://api.ashbyhq.com/posting-api/job-board/{board_name}` | Disabled template; public posting API. |
-| 31 | `smartrecruiters-company-template` | `https://api.smartrecruiters.com/v1/companies/{company}/postings` | Disabled; validate access for each employer. |
-| 32 | `workable-company-template` | `https://apply.workable.com/api/v3/accounts/{company_slug}/jobs` | Disabled; verify current documented endpoint and tenant access. |
-| 33 | `recruitee-company-template` | `https://{company_slug}.recruitee.com/api/offers/` | Disabled template; verify the employer's public offers. |
-| 34 | `teamtailor-company-template` | `https://api.teamtailor.com/v1/jobs` | Disabled; requires tenant token with appropriate read scope. |
-| 35 | `workday-company-template` | Tenant-specific `/wday/cxs/{tenant}/{site}/jobs` | Disabled; tenant-specific payload and pagination must be verified individually. |
+## Playwright browser collector is retained and active in the pipeline
 
-## Eight compatibility entries
+Playwright is an optional dependency installed by the GitHub Actions ingestion workflow (`uv sync --extra browser` plus Chromium installation). `pipeline.py` invokes the Playwright collector for every ready source with `type: playwright`; it is separate from the Selenium collector and is not removed or disabled.
 
-The registry also retains eight sources from the older codebase: `4dayweek-legacy`, `authenticjobs-legacy`, `jobspresso-legacy`, three category-specific We Work Remotely RSS feeds, `himalayas-rss-legacy`, and `nodesk-legacy`. All are disabled by default. Prefer the primary source-group connector to avoid duplicate ingestion.
+The backend is intended for public company career pages or job-board pages where the site owner permits automated retrieval and no official API/RSS exists. It supports:
 
-## Policy and use references
+- schema.org `JobPosting` JSON-LD plus optional CSS card selectors;
+- bounded pagination (maximum five same-host pages), bounded scrolling, request pacing and deduplication;
+- explicit hostname allowlists, so redirect or next-page links cannot send the browser to arbitrary sites;
+- CAPTCHA, login, access-denied and rate-limit detection; a screenshot and failure diagnostic are produced, and the collector stops rather than bypassing the block.
 
-These are the provider pages reviewed when preparing the initial defaults. Re-check them before a production release because endpoint contracts and terms can change:
+No general-purpose `type: playwright` target is enabled by default because the already active remote boards have official API/RSS feeds, and some portals explicitly prohibit copying/scraping. Do not use Playwright as a way to evade a site's terms or technical protections. For an employer career site, add a source entry only after confirming its rules permit it. A ready-to-copy example lives in `config/playwright_source.example.yaml`.
 
-- Remote OK FAQ: <https://remoteok.com/faq>
-- Remotive API and usage notes: <https://remotive.com/remote-jobs/api>
-- Himalayas API and terms: <https://himalayas.app/api>
-- We Work Remotely RSS: <https://weworkremotely.com/remote-job-rss-feed>
-- Jobicy Remote Jobs API: <https://github.com/Jobicy/remote-jobs-api>
-- Remote.co terms: <https://remote.co/tos>
-- Jooble API: <https://jooblehelpcenter.freshdesk.com/en/support/solutions/articles/60001448238-rest-api-documentation>
-- Careerjet Publisher API: <https://www.careerjet.com/partners/api/>
-- JobsPipe documentation: <https://docs.jobspipe.dev/>
+## Why LinkedIn, Indeed and Monster are not scraped
 
-A source marked `verified` means the adapter/endpoint and the narrow personal-digest use have been reviewed for this configuration. It does **not** mean unrestricted redistribution, bulk republication, or commercial syndication is permitted. `redistribution_allowed` remains false for every catalog item.
+They are not configured as general-purpose public job-search API sources. Do not add browser scraping or anti-bot bypass for them. LinkedIn's API terms restrict storing/transferring content obtained by scraping/crawling outside its APIs ([LinkedIn API terms](https://developer.linkedin.com/legal)). Indeed prohibits automated bot/scraper/agent access without express written permission ([Indeed terms](https://www.indeed.com/legal?hl=en)). Monster's terms prohibit data mining, robots, spiders and similar extraction ([Monster terms](https://www.monster.com/inside/terms-of-use)). Use approved partner integrations or employer ATS career pages/APIs where permitted.
+
+## Candidate profile queries
+
+The pipeline loads `CANDIDATE_PROFILE_FILE` (default `config/candidate_profile.yaml`). `target_titles` feeds deterministic matching. The root-level `search_terms` list also drives source query parameters. To limit API calls, `candidate_search_terms()` chooses up to four representative terms spanning data science, machine learning, AI/LLM and data engineering. Findwork, Reed, Adzuna and Careerjet accept these terms through their configured query parameter. Arbeitnow and other full-feed sources are downloaded and then scored locally.
+
+## Diagnostics
+
+Every run writes `artifacts/source_diagnostics.json`. Inspect each source's `status`, `reason`, `missing_environment`, `http_status`, `item_count`, `request_count`, `pages_fetched` and `query_count`. Expected states include `success`, `empty_results`, `failed`, `missing_environment`, `policy_review_required`, `disabled_in_registry`, `skipped_poll_interval`, `skipped_daily_quota` and `skipped_circuit`.
+
+An HTTP success with `item_count: 0` means the API answered but the current query returned no parseable jobs; it is not a successful ingestion of job records. The pipeline now exits non-zero for `EMPTY_RESULTS` (2), `DEGRADED_PARTIAL_SOURCE_FAILURE` (3), `NO_SOURCES_POLLED` (4), and fatal/all-source failures (1), so CI cannot report an ordinary green success when no source was actually polled or an attempted source failed. Check `skipped_poll_interval` and `skipped_daily_quota` before interpreting a source as broken: Arbeitnow, Adzuna and RemoteYeah have six-hour/hourly intervals as configured; Findwork, Reed, Jobicy, Himalayas and Jooble have six-hour intervals. Jooble is capped at 100 requests/day by the provider; the repository reserves at most eight requests per run for its four queries × two pages.
+
+## AI provider path for ingestion and job application
+
+The agent uses the authenticated vLLM notebook gateway as its primary inference path when configured. If it is not configured, the agent runs cloud-only; if it becomes unavailable during a run, the agent disables it for the remainder of that run and switches to configured cloud providers. The cloud generator follows `provider_order` (default `gemini, openrouter, xai, ollama` in the packaged config; the local primary is handled separately). `OPENROUTER_MODEL=openrouter/free` uses OpenRouter's free-model router. Free OpenRouter variants are limited to 20 requests/minute and 50/day on accounts with less than USD 10 in lifetime purchased credits; a larger cap requires purchases, so do not rely on that for a no-cost setup. [OpenRouter free models and limits](https://openrouter.ai/collections/free-models).
+
+The packaged Gemini default is `gemini-3.8-flash`, which Google currently documents as a stable model with a no-charge Free Tier. Actual RPM/TPM/RPD limits vary by Google project/model/account and must be checked in AI Studio. Google states that Free Tier prompts may be used to improve its products; avoid sending unnecessary personal identifiers or sensitive candidate material to cloud providers, and prefer the private vLLM path where possible. [Gemini 3.8 Flash model and pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash).
+
+Cloud quotas can still be exhausted or unavailable for an individual account. The agent reports provider failures rather than fabricating successful evaluation. Job application submission continues to be independently governed by the three explicit opt-ins, kill switch, confidence/constraint checks, ATS allowlist and duplicate/cap controls.

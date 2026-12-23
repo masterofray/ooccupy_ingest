@@ -2,6 +2,8 @@
 minimum_score: 60
 minimum_quality: 65
 remote_only: true
+fully_remote_only: true
+eligible_country_code: ID
 max_age_days: 14
 
 include_tags:
@@ -24,6 +26,21 @@ exclude_tags:
 blocked_companies: []
 
 allowed_sources:
+  # Remote-first sources with public API/RSS contracts or explicit owner approval.
+  - "remoteok"
+  - "remotive"
+  - "himalayas"
+  - "weworkremotely-all"
+  - "jobicy-api"
+  - "remoteyeah-all"
+  - "devremotely-worldwide-technical"
+  - "arbeitnow"
+  - "hn-who-is-hiring"
+  - "adzuna"
+  - "jooble"
+  - "findwork"
+  - "reed"
+  # Employer career-site / ATS feeds remain available too.
   - "anthropic-greenhouse"
   - "cloudflare-greenhouse"
   - "databricks-greenhouse"

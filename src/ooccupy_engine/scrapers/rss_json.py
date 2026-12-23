@@ -80,6 +80,7 @@ class RssJsonScraper(BaseScraper):
         source: SourceConfig,
         recent_keys: set[RecentKey] | None = None,
         source_state: Mapping[str, Any] | None = None,
+        search_terms: Iterable[str] = (),
     ) -> list[RawJob]:
         if source.type not in {"rss", "json"}:
             raise ValueError(f"{source.name} is not an RSS/JSON source")
@@ -87,108 +88,147 @@ class RssJsonScraper(BaseScraper):
             raise RuntimeError(f"Source {source.name} is disabled by config, credentials, or policy gate")
 
         logger.debug("scrape start source=%s type=%s", source.name, source.type)
-        started              = time.perf_counter()
-        request_count_start  = self.http.request_count(source.name)
-        state                = source_state or dict()
+        started = time.perf_counter()
+        request_count_start = self.http.request_count(source.name)
+        state = source_state or dict()
         headers, auth, base_params = _auth_for_source(source)
 
         if state.get("last_etag"):
-            headers["If-None-Match"]     = str(state["last_etag"])
+            headers["If-None-Match"] = str(state["last_etag"])
         if state.get("last_modified"):
             headers["If-Modified-Since"] = str(state["last_modified"])
 
-        pagination       = source.pagination or dict()
-        mode             = str(pagination.get("mode", "none"))
-        max_pages        = max(1, min(20, int(pagination.get("max_pages", 1))))
-        page_param       = str(pagination.get("page_param", "page"))
-        cursor_param     = str(pagination.get("cursor_param", "cursor"))
+        pagination = source.pagination or dict()
+        mode = str(pagination.get("mode", "none"))
+        max_pages = max(1, min(20, int(pagination.get("max_pages", 1))))
+        page_param = str(pagination.get("page_param", "page"))
+        cursor_param = str(pagination.get("cursor_param", "cursor"))
         next_cursor_path = str(pagination.get("next_cursor_path", "nextCursor"))
-        page_size_param  = pagination.get("page_size_param")
+        page_size_param = pagination.get("page_size_param")
 
         params = dict(base_params)
         if page_size_param and pagination.get("page_size") is not None:
             params[str(page_size_param)] = pagination["page_size"]
 
-        cursor: str | None = None
-        if mode == "cursor" and bool(pagination.get("resume_cursor", False)):
-            cursor = _string(state.get("last_next_cursor"))
+        profile_query = source.profile_query if isinstance(source.profile_query, Mapping) else dict()
+        query_target = str(profile_query.get("target", "params"))
+        query_param = str(profile_query.get("param", ""))
+        max_queries = max(1, min(10, int(profile_query.get("max_queries", 1))))
+        clean_search_terms = [
+            " ".join(str(term).split())
+            for term in search_terms
+            if isinstance(term, str) and " ".join(str(term).split())
+        ][:max_queries]
+        if profile_query and query_param and query_target in {"params", "body"} and clean_search_terms:
+            if bool(profile_query.get("combine_terms", False)):
+                delimiter = str(profile_query.get("delimiter", ","))
+                combined = delimiter.join(clean_search_terms)
+                query_values: list[str | None] = [combined]
+            else:
+                query_values = clean_search_terms
+        else:
+            query_values = [None]
 
-        jobs: list[RawJob]    = list()
-        etag                  = str(state.get("last_etag")) if state.get("last_etag") else None
-        last_modified         = str(state.get("last_modified")) if state.get("last_modified") else None
+        jobs: list[RawJob] = []
+        etag = str(state.get("last_etag")) if state.get("last_etag") else None
+        last_modified = str(state.get("last_modified")) if state.get("last_modified") else None
         http_status: int | None = None
-        pages_fetched         = 0
-        request_count         = 0
+        pages_fetched = 0
 
-        for page_number in range(max_pages):
-            # Network errors intentionally propagate so scrape_many() can report them.
-            request_params = dict(params)
-            if mode == "page":
-                request_params[page_param] = int(pagination.get("start_page", 1)) + page_number
-            elif mode == "offset":
-                request_params[str(pagination.get("offset_param", "offset"))] = (
-                               int(pagination.get("start_offset", 0))
-                               + page_number * int(pagination.get("page_size", 50)))
-            elif mode == "cursor" and cursor:
-                request_params[cursor_param] = cursor
-
-            if source.rate_limit_sec and pages_fetched:
-                await asyncio.sleep(source.rate_limit_sec)
-
-            request_headers = dict(headers)
-            if pages_fetched > 0:
-                request_headers.pop("If-None-Match", None)
-                request_headers.pop("If-Modified-Since", None)
-
-            response = await self.http.request(
-                       source.method,
-                       source.url,
-                       params             = request_params,
-                       json_body          = source.body if source.method == "POST" else None,
-                       headers            = request_headers,
-                       auth               = auth,
-                       allow_not_modified = True,
-                       request_tag        = source.name)
-            request_count += 1
-            pages_fetched += 1
-            http_status    = response.status_code
-
-            if response.status_code == 304:
-                logger.debug("scrape 304 not-modified source=%s", source.name)
-                break
-            if page_number == 0:
-                etag          = response.headers.get("ETag") or etag
-                last_modified = response.headers.get("Last-Modified") or last_modified
-
-            # Parse with failover: one bad page should not kill the whole scrape.
-            try:
-                if source.type == "rss":
-                    page_jobs            = parse_rss(response.content, source)
-                    response_payload: Any = None
+        for query_index, query_value in enumerate(query_values):
+            request_params_base = dict(params)
+            request_body_base = dict(source.body)
+            if query_value is not None:
+                prefix = str(profile_query.get("prefix", ""))
+                suffix = str(profile_query.get("suffix", ""))
+                shaped_query = f"{prefix}{query_value}{suffix}"
+                if query_target == "params":
+                    request_params_base[query_param] = shaped_query
                 else:
-                    response_payload     = response.json()
-                    page_jobs            = parse_json_jobs(response_payload, source)
-                jobs.extend(page_jobs)
-            except Exception as exc:
-                logger.debug("scrape page %d parse failed source=%s: %s", page_number, source.name, exc)
-                page_jobs        = list()
-                response_payload = None
+                    request_body_base[query_param] = shaped_query
 
-            # Pagination bookkeeping with failover.
-            try:
-                if mode == "cursor":
-                    next_value = _lookup(response_payload, next_cursor_path)
-                    cursor     = _string(next_value)
-                    if not cursor:
-                        break
-                elif mode in {"page", "offset"}:
-                    if not page_jobs or len(page_jobs) < int(pagination.get("page_size", len(page_jobs) or 1)):
-                        break
+            cursor: str | None = None
+            if mode == "cursor" and bool(pagination.get("resume_cursor", False)) and len(query_values) == 1:
+                cursor = _string(state.get("last_next_cursor"))
+
+            for page_number in range(max_pages):
+                request_params = dict(request_params_base)
+                request_body = dict(request_body_base)
+                pagination_target = str(pagination.get("target", "body" if source.method == "POST" else "params"))
+                page_values: dict[str, Any] = {}
+                if mode == "page":
+                    page_values[page_param] = int(pagination.get("start_page", 1)) + page_number
+                elif mode == "offset":
+                    page_values[str(pagination.get("offset_param", "offset"))] = (
+                        int(pagination.get("start_offset", 0))
+                        + page_number * int(pagination.get("page_size", 50))
+                    )
+                elif mode == "cursor" and cursor:
+                    page_values[cursor_param] = cursor
+                if pagination_target == "body":
+                    request_body.update(page_values)
                 else:
+                    request_params.update(page_values)
+
+                if source.rate_limit_sec and pages_fetched:
+                    await asyncio.sleep(source.rate_limit_sec)
+
+                request_headers = dict(headers)
+                # ETags apply to the exact query. Do not reuse one cached validator
+                # across multiple profile terms or subsequent pages.
+                if query_index > 0 or page_number > 0:
+                    request_headers.pop("If-None-Match", None)
+                    request_headers.pop("If-Modified-Since", None)
+
+                response = await self.http.request(
+                    source.method,
+                    source.url,
+                    params=request_params,
+                    json_body=request_body if source.method == "POST" else None,
+                    headers=request_headers,
+                    auth=auth,
+                    allow_not_modified=True,
+                    request_tag=source.name,
+                )
+                pages_fetched += 1
+                http_status = response.status_code
+
+                if response.status_code == 304:
+                    logger.debug("scrape 304 not-modified source=%s", source.name)
                     break
-            except Exception as exc:
-                logger.debug("scrape pagination failed source=%s: %s", source.name, exc)
-                break
+                if query_index == 0 and page_number == 0:
+                    etag = response.headers.get("ETag") or etag
+                    last_modified = response.headers.get("Last-Modified") or last_modified
+
+                try:
+                    if source.type == "rss":
+                        page_jobs = parse_rss(response.content, source)
+                        response_payload: Any = None
+                    else:
+                        response_payload = response.json()
+                        page_jobs = parse_json_jobs(response_payload, source)
+                    jobs.extend(page_jobs)
+                except Exception as exc:
+                    logger.debug("scrape page %d parse failed source=%s: %s", page_number, source.name, exc)
+                    page_jobs = []
+                    response_payload = None
+
+                try:
+                    if mode == "cursor":
+                        next_value = _lookup(response_payload, next_cursor_path)
+                        cursor = _string(next_value)
+                        if not cursor:
+                            break
+                    elif mode in {"page", "offset"}:
+                        if not page_jobs:
+                            break
+                        if bool(pagination.get("stop_on_short_page", True)) and len(page_jobs) < int(pagination.get("page_size", len(page_jobs) or 1)):
+                            break
+                    else:
+                        break
+                except Exception as exc:
+                    logger.debug("scrape pagination failed source=%s: %s", source.name, exc)
+                    break
 
         if recent_keys:
             try:
@@ -196,18 +236,18 @@ class RssJsonScraper(BaseScraper):
             except Exception as exc:
                 logger.debug("scrape recent_keys filter failed source=%s: %s", source.name, exc)
 
-        # Metrics are best-effort; never let them abort a successful scrape.
         try:
             metric = {
-                "source"       : source.name,
-                "status"       : "success",
-                "item_count"   : len(jobs),
-                "latency_ms"   : int((time.perf_counter() - started) * 1000),
-                "http_status"  : http_status,
-                "etag"         : etag,
+                "source": source.name,
+                "status": "success" if jobs else "empty",
+                "item_count": len(jobs),
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "http_status": http_status,
+                "etag": etag,
                 "last_modified": last_modified,
-                "next_cursor"  : cursor,
                 "pages_fetched": pages_fetched,
+                "query_count": len(query_values),
+                "query_terms": clean_search_terms if len(query_values) > 1 else (clean_search_terms if query_values[0] else []),
                 "request_count": self.http.request_count(source.name) - request_count_start,
             }
             self.last_metrics.append(metric)
@@ -216,7 +256,8 @@ class RssJsonScraper(BaseScraper):
 
         logger.info(
             "Official source fetched",
-            extra = {"source": source.name, "count": len(jobs), "pages": pages_fetched, "status": http_status})
+            extra={"source": source.name, "count": len(jobs), "pages": pages_fetched, "status": http_status},
+        )
         return jobs
 
     async def scrape_many(
@@ -224,6 +265,7 @@ class RssJsonScraper(BaseScraper):
         sources: Iterable[SourceConfig],
         recent_keys: set[RecentKey] | None = None,
         source_states: Mapping[str, Mapping[str, Any]] | None = None,
+        search_terms: Iterable[str] = (),
     ) -> tuple[list[RawJob], list[dict[str, str]]]:
         logger.debug("scrape_many start")
         try:
@@ -236,9 +278,10 @@ class RssJsonScraper(BaseScraper):
             return list(), list()
 
         self.last_metrics = list()
-        states            = source_states or dict()
-        results           = await asyncio.gather(
-                              *(self.scrape(source, recent_keys, states.get(source.name)) for source in enabled),
+        states = source_states or dict()
+        search_terms = tuple(search_terms)
+        results = await asyncio.gather(
+                              *(self.scrape(source, recent_keys, states.get(source.name), search_terms) for source in enabled),
                               return_exceptions = True)
         jobs: list[RawJob]          = list()
         errors: list[dict[str, str]] = list()

@@ -54,7 +54,8 @@
             "enum": [
               "rss",
               "json",
-              "selenium"
+              "selenium",
+              "playwright"
             ]
           },
           "adapter": {
@@ -277,6 +278,7 @@
           "policy_status": {
             "enum": [
               "verified",
+              "owner_approved",
               "review_required",
               "blocked",
               "unknown"

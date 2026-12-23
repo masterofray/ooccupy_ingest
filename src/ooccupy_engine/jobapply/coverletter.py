@@ -15,6 +15,8 @@ __modified__   = "2026-12-18"
 """Generate tailored cover letters via OpenRouter -> Gemini -> Ollama failover."""
 
 import asyncio
+import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -35,6 +37,8 @@ from ..configs.jobapplyconf import (
     OPENROUTER_BASE_URL,
     OPENROUTER_REFERER,
     OPENROUTER_TITLE,
+    XAI_BASE_URL,
+    DEFAULT_PROVIDER_ORDER,
 )
 from .database import Database, ProviderHealth
 
@@ -56,6 +60,10 @@ class ProviderError(RuntimeError):
         super().__init__(message)
         self.error_code = error_code
         self.provider = provider
+
+    @property
+    def should_disable(self) -> bool:
+        return self.error_code in {"auth", "bad_request", "unknown_model"}
 
     @property
     def should_failover(self) -> bool:
@@ -138,18 +146,108 @@ class OpenRouterProvider:
     def _raise_for_status(self, response: httpx.Response) -> None:
         if response.status_code < 400:
             return
-        text = (response.text or "")[:500].casefold()
+        excerpt = _safe_excerpt(response.text or "")
+        text = excerpt.casefold()
         if response.status_code == 402 or "insufficient" in text or "credit" in text or "quota" in text:
             code = "quota"
         elif response.status_code == 429:
             code = "rate_limit"
         elif response.status_code in {401, 403}:
             code = "auth"
+        elif response.status_code == 404 and any(k in text for k in ("model", "not found", "does not exist")):
+            code = "unknown_model"
         elif 400 <= response.status_code < 500:
             code = "bad_request"
         else:
             code = "server_error"
-        raise ProviderError(f"HTTP {response.status_code}", error_code=code, provider=self.name)
+        raise ProviderError(f"HTTP {response.status_code}: {excerpt}", error_code=code, provider=self.name)
+
+
+def _safe_excerpt(value: str, limit: int = 240) -> str:
+    """Keep provider diagnostics useful without echoing credentials or long bodies."""
+    cleaned = re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", str(value or ""))
+    cleaned = re.sub(r"(?i)([?&](?:key|token|api_key)=)[^&\s]+", r"\1[REDACTED]", cleaned)
+    cleaned = re.sub(r"(?i)(api[-_ ]?key|authorization)\s*[:=]\s*\S+", r"\1=[REDACTED]", cleaned)
+    return " ".join(cleaned.split())[:limit]
+
+
+class XAIProvider:
+    """xAI Grok via its current OpenAI-compatible Responses API."""
+
+    name = "xai"
+
+    def __init__(
+        self, api_key: str, model: str, *, base_url: str = XAI_BASE_URL,
+        timeout_sec: float = LLM_TIMEOUT_SEC,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise ValueError("xAI API key is required")
+        if not model or not model.strip():
+            raise ValueError("XAI_MODEL must be configured; no model is assumed")
+        if not base_url.startswith("https://api.grok.com/"):
+            raise ValueError("xAI endpoint must use the official api.grok.com HTTPS host")
+        self._api_key = api_key.strip()
+        self._base_url = base_url
+        self._timeout = timeout_sec
+        self.model = model.strip()
+
+    async def generate(self, system: str, user: str) -> str:
+        body = {
+            "model": self.model,
+            "input": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": LLM_TEMPERATURE,
+            "max_output_tokens": LLM_MAX_TOKENS,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                response = await client.post(
+                    self._base_url,
+                    headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                    json=body,
+                )
+        except httpx.TimeoutException as exc:
+            raise ProviderError("timeout", error_code="timeout", provider=self.name) from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(_safe_excerpt(str(exc)), error_code="network", provider=self.name) from exc
+
+        if response.status_code >= 400:
+            excerpt = _safe_excerpt(response.text)
+            lowered = excerpt.casefold()
+            if response.status_code in {401, 403}:
+                code = "auth"
+            elif response.status_code == 404 and any(k in lowered for k in ("model", "not found", "does not exist")):
+                code = "unknown_model"
+            elif response.status_code == 429:
+                code = "rate_limit"
+            elif response.status_code >= 500:
+                code = "server_error"
+            else:
+                code = "bad_request"
+            raise ProviderError(
+                f"HTTP {response.status_code}: {excerpt}", error_code=code, provider=self.name
+            )
+        try:
+            payload = response.json()
+            content = payload.get("output_text")
+            if not isinstance(content, str) or not content.strip():
+                fragments: list[str] = []
+                for item in payload.get("output", []):
+                    if not isinstance(item, dict) or item.get("type") != "message":
+                        continue
+                    for part in item.get("content", []):
+                        if isinstance(part, dict) and part.get("type") in {"output_text", "text"}:
+                            text_value = part.get("text")
+                            if isinstance(text_value, str):
+                                fragments.append(text_value)
+                content = "\n".join(fragments)
+        except (AttributeError, ValueError, TypeError) as exc:
+            raise ProviderError("unexpected responses API payload", error_code="bad_response", provider=self.name) from exc
+        if not isinstance(content, str) or not content.strip():
+            raise ProviderError("empty response content", error_code="bad_response", provider=self.name)
+        return content.strip()
 
 
 class GeminiProvider:
@@ -226,7 +324,7 @@ class GeminiProvider:
             code = "network"
         else:
             code = "server_error"
-        raise ProviderError(f"HTTP {status_code}: {exc}", error_code=code, provider=self.name) from exc
+        raise ProviderError(f"HTTP {status_code}: {_safe_excerpt(str(exc))}", error_code=code, provider=self.name) from exc
 
 
 class OllamaProvider:
@@ -279,10 +377,17 @@ class OllamaProvider:
             raise ProviderError(f"network: {exc}", error_code="network", provider=self.name) from exc
 
         if response.status_code >= 400:
-            code = "auth" if response.status_code in {401, 403} else (
-                "server_error" if response.status_code >= 500 else "bad_request"
-            )
-            raise ProviderError(f"HTTP {response.status_code}", error_code=code, provider=self.name)
+            excerpt = _safe_excerpt(response.text or "")
+            lowered = excerpt.casefold()
+            if response.status_code in {401, 403}:
+                code = "auth"
+            elif response.status_code == 404 and any(token in lowered for token in ("model", "not found", "does not exist")):
+                code = "unknown_model"
+            elif response.status_code == 429:
+                code = "rate_limit"
+            else:
+                code = "server_error" if response.status_code >= 500 else "bad_request"
+            raise ProviderError(f"HTTP {response.status_code}: {excerpt}", error_code=code, provider=self.name)
 
         try:
             payload = response.json()
@@ -303,6 +408,7 @@ class CoverLetterGenerator:
             raise ValueError("At least one provider is required")
         self._providers = providers
         self._db = database
+        self._disabled: set[str] = set()
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -314,9 +420,14 @@ class CoverLetterGenerator:
         health: ProviderHealth | None = await self._db.get_provider_health(provider.name)
         return bool(health and health.is_open())
 
-    async def generate(self, user_prompt: str) -> CoverLetterResult:
+    async def generate(
+        self, user_prompt: str, *, system_prompt: str | None = None
+    ) -> CoverLetterResult:
+        active_system = system_prompt or SYSTEM_PROMPT
         errors: list[str] = []
         for provider in self._providers:
+            if provider.name in self._disabled:
+                continue
             if await self._circuit_open(provider):
                 errors.append(f"{provider.name}: circuit open")
                 logger.warning("Skipping %s — circuit open.", provider.name)
@@ -324,14 +435,17 @@ class CoverLetterGenerator:
 
             started = time.monotonic()
             try:
-                content = await provider.generate(SYSTEM_PROMPT, user_prompt)
+                content = await provider.generate(active_system, user_prompt)
             except ProviderError as exc:
                 latency_ms = int((time.monotonic() - started) * 1000)
                 logger.warning(
                     "Provider %s failed (%s): %s",
-                    provider.name, exc.error_code, exc,
+                    provider.name, exc.error_code, _safe_excerpt(str(exc)),
                     extra={"provider": provider.name, "model": provider.model, "error": exc.error_code},
                 )
+                if exc.should_disable:
+                    self._disabled.add(provider.name)
+                    logger.error("Disabling %s for this run after fatal provider error (%s).", provider.name, exc.error_code)
                 if self._db is not None:
                     await self._db.log_ai_event(
                         purpose="cover_letter",
@@ -339,7 +453,7 @@ class CoverLetterGenerator:
                         model=provider.model,
                         outcome="failure",
                         latency_ms=latency_ms,
-                        input_chars=len(SYSTEM_PROMPT) + len(user_prompt),
+                        input_chars=len(active_system) + len(user_prompt),
                         output_chars=0,
                         error_code=exc.error_code,
                     )
@@ -355,7 +469,7 @@ class CoverLetterGenerator:
                     model=provider.model,
                     outcome="success",
                     latency_ms=latency_ms,
-                    input_chars=len(SYSTEM_PROMPT) + len(user_prompt),
+                    input_chars=len(active_system) + len(user_prompt),
                     output_chars=len(content),
                 )
                 await self._db.record_provider_success(provider.name, latency_ms)
@@ -369,7 +483,7 @@ class CoverLetterGenerator:
                 provider=provider.name,
                 model=provider.model,
                 latency_ms=latency_ms,
-                input_chars=len(SYSTEM_PROMPT) + len(user_prompt),
+                input_chars=len(active_system) + len(user_prompt),
                 output_chars=len(content),
             )
 
@@ -420,30 +534,92 @@ def make_generator(
     openrouter_model: str,
     gemini_model: str,
     database: Database | None,
+    xai_api_key: str | None = None,
+    xai_model: str = "",
+    provider_order: tuple[str, ...] = DEFAULT_PROVIDER_ORDER,
     ollama_base_url: str | None = None,
     ollama_model: str | None = None,
     ollama_api_key: str | None = None,
 ) -> CoverLetterGenerator | None:
-    """Construct a generator from optional API keys and/or Ollama endpoint."""
-    providers: list[LLMProvider] = []
-    if openrouter_api_key:
-        try:
-            providers.append(OpenRouterProvider(openrouter_api_key, openrouter_model))
-        except ValueError as exc:
-            logger.warning("OpenRouter disabled: %s", exc)
+    """Build configured providers in the explicit failover order."""
+    factories: dict[str, object] = {}
     if gemini_api_key:
-        try:
-            providers.append(GeminiProvider(gemini_api_key, gemini_model))
-        except ValueError as exc:
-            logger.warning("Gemini disabled: %s", exc)
+        factories["gemini"] = lambda: GeminiProvider(gemini_api_key, gemini_model)
+    if openrouter_api_key:
+        factories["openrouter"] = lambda: OpenRouterProvider(openrouter_api_key, openrouter_model)
+    if xai_api_key and xai_model:
+        factories["xai"] = lambda: XAIProvider(xai_api_key, xai_model)
     if ollama_base_url and ollama_base_url.startswith(("http://", "https://")):
-        providers.append(
-            OllamaProvider(
-                ollama_base_url,
-                ollama_model or DEFAULT_OLLAMA_MODEL,
-                api_key=ollama_api_key,
-            )
+        factories["ollama"] = lambda: OllamaProvider(
+            ollama_base_url, ollama_model or DEFAULT_OLLAMA_MODEL, api_key=ollama_api_key,
         )
+
+    providers: list[LLMProvider] = []
+    seen: set[str] = set()
+    for name in provider_order:
+        normalized = name.casefold().strip()
+        if normalized in seen or normalized not in factories:
+            continue
+        seen.add(normalized)
+        try:
+            provider = factories[normalized]()  # type: ignore[operator]
+            providers.append(provider)  # type: ignore[arg-type]
+        except (ValueError, ImportError) as exc:
+            logger.warning("Provider %s unavailable: %s", normalized, _safe_excerpt(str(exc)))
     if not providers:
         return None
     return CoverLetterGenerator(providers, database)
+
+
+def _validate_json_schema(value: object, schema: dict[str, object], path: str = "$") -> None:
+    """Small dependency-free JSON Schema validator for the common object subset."""
+    expected = schema.get("type")
+    type_map: dict[str, tuple[type, ...]] = {
+        "object": (dict,), "array": (list,), "string": (str,),
+        "number": (int, float), "integer": (int,), "boolean": (bool,), "null": (type(None),),
+    }
+    if isinstance(expected, str) and expected in type_map:
+        if not isinstance(value, type_map[expected]) or (expected == "number" and isinstance(value, bool)):
+            raise ValueError(f"{path} must be {expected}")
+    if isinstance(value, dict):
+        required = schema.get("required", [])
+        for key in required if isinstance(required, list) else []:
+            if key not in value:
+                raise ValueError(f"{path}.{key} is required")
+        properties = schema.get("properties", {})
+        if isinstance(properties, dict):
+            for key, child_schema in properties.items():
+                if key in value and isinstance(child_schema, dict):
+                    _validate_json_schema(value[key], child_schema, f"{path}.{key}")
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            _validate_json_schema(item, schema["items"], f"{path}[{index}]")
+
+
+async def generate_json_output(
+    generator: CoverLetterGenerator,
+    *,
+    system: str,
+    user: str,
+    schema: dict[str, object],
+) -> dict[str, object]:
+    """Generate schema-validated JSON, retrying exactly once after parse/schema errors."""
+    last_error = "invalid JSON"
+    for attempt in range(2):
+        prompt = user if attempt == 0 else (
+            user + "\n\nYour previous output failed validation: " + last_error
+            + ". Return only corrected JSON matching the required schema."
+        )
+        result = await generator.generate(prompt, system_prompt=system)
+        raw = result.content.strip()
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        try:
+            parsed = json.loads(raw)
+            _validate_json_schema(parsed, schema)
+            if not isinstance(parsed, dict):
+                raise ValueError("top-level JSON value must be an object")
+            return parsed
+        except (json.JSONDecodeError, ValueError) as exc:
+            last_error = _safe_excerpt(str(exc))
+    raise ValueError(f"LLM JSON output failed schema validation after one retry: {last_error}")

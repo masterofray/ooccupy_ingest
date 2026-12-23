@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from ooccupy_engine import pipeline
+
+
+def test_pipeline_returns_nonzero_for_empty_source_results(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {"health_verdict": "EMPTY_RESULTS", "ingest_failed": False}
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
+
+    assert pipeline.main(["--dry-run"]) == 2
+
+
+def test_pipeline_returns_nonzero_when_all_sources_fail(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {"health_verdict": "DEGRADED_ALL_SOURCES_FAILED", "ingest_failed": False}
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
+
+    assert pipeline.main(["--dry-run"]) == 1
+
+
+def test_pipeline_returns_nonzero_for_partial_source_failure(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {"health_verdict": "DEGRADED_PARTIAL_SOURCE_FAILURE", "ingest_failed": False}
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
+
+    assert pipeline.main(["--dry-run"]) == 3
+
+
+def test_pipeline_returns_nonzero_when_no_source_was_polled(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {"health_verdict": "NO_SOURCES_POLLED", "ingest_failed": False}
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
+
+    assert pipeline.main(["--dry-run"]) == 4

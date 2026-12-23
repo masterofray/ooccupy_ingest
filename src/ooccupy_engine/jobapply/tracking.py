@@ -15,7 +15,9 @@ __modified__   = "2026-12-18"
 """Persist applied / skipped job IDs across planning runs."""
 
 import json
-from datetime import UTC, datetime
+import os
+import tempfile
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,8 @@ class ApplicationTracker:
         self._path = Path(path)
         self._applied: set[str] = set()
         self._skipped: set[str] = set()
+        self._attempts: dict[str, dict[str, Any]] = {}
+        self._extra: dict[str, Any] = {}
         self._dirty: bool = False
         self._load()
 
@@ -38,6 +42,67 @@ class ApplicationTracker:
 
     def known_ids(self) -> set[str]:
         return set(self._applied) | set(self._skipped)
+
+    def attempts(self) -> dict[str, dict[str, Any]]:
+        """Return a defensive copy of application attempt records."""
+        return {key: dict(value) for key, value in self._attempts.items()}
+
+    def has_attempt(self, job_id: str = "", job_url: str = "") -> bool:
+        """Return true for any prior intent/outcome, preventing duplicate applies."""
+        for key, item in self._attempts.items():
+            if key in {job_id, job_url} or str(item.get("job_id") or "") == job_id:
+                return True
+            if job_url and str(item.get("job_url") or "") == job_url:
+                return True
+        return bool(job_id and job_id in self.known_ids())
+
+    def record_attempt(
+        self,
+        *,
+        job_id: str,
+        job_url: str,
+        status: str,
+        reason: str = "",
+        ats: str = "",
+        confidence: float | None = None,
+        created_at: str | None = None,
+    ) -> None:
+        """Persist an application intent/outcome under a stable identity key."""
+        import hashlib
+
+        identity = job_id.strip() or hashlib.sha256(job_url.encode("utf-8")).hexdigest()
+        if not identity:
+            raise ValueError("An application attempt requires a job_id or job_url.")
+        previous = self._attempts.get(identity, {})
+        record = {
+            **previous,
+            "job_id": job_id,
+            "job_url": job_url,
+            "status": status,
+            "reason": reason,
+            "ats": ats,
+            "confidence": confidence,
+            "created_at": created_at or previous.get("created_at") or datetime.now(UTC).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        self._attempts[identity] = record
+        self._dirty = True
+
+    def attempts_today(self, *, today: date | None = None) -> int:
+        """Count attempts created on the current UTC date (intents count)."""
+        current = today or datetime.now(UTC).date()
+        count = 0
+        for item in self._attempts.values():
+            raw = str(item.get("created_at") or "")
+            try:
+                created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if created.astimezone(UTC).date() == current and str(item.get("status") or "") in {
+                "SUBMISSION_INTENT", "SUBMITTED_CONFIRMED", "SUBMITTED_UNCONFIRMED"
+            }:
+                count += 1
+        return count
 
     def mark_applied(self, job_id: str) -> None:
         if not job_id:
@@ -61,26 +126,42 @@ class ApplicationTracker:
             self._skipped.discard(job_id)
             self._dirty = True
 
-    def save(self) -> None:
+    def save(self) -> bool:
         if not self._dirty:
-            return
+            return self._path.is_file() or not self._attempts
         payload: dict[str, Any] = {
+            **self._extra,
             "applied": sorted(self._applied),
             "skipped": sorted(self._skipped),
+            "attempts": self._attempts,
             "updated_at": datetime.now(UTC).isoformat(),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(
-                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            fd, temporary = tempfile.mkstemp(
+                prefix=f".{self._path.name}.", suffix=".tmp", dir=str(self._path.parent)
             )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle, indent=2, ensure_ascii=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, self._path)
+            except Exception:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
             self._dirty = False
             logger.debug(
                 "Saved application tracker to %s (%d applied, %d skipped).",
                 self._path, len(self._applied), len(self._skipped),
             )
+            return True
         except Exception as exc:
             logger.warning("Could not save application tracker to %s: %s", self._path, exc)
+            return False
 
     def _load(self) -> None:
         if not self._path.is_file():
@@ -92,6 +173,17 @@ class ApplicationTracker:
             return
         if not isinstance(payload, dict):
             return
+        self._extra = {
+            key: value for key, value in payload.items()
+            if key not in {"applied", "skipped", "attempts", "updated_at"}
+        }
+        attempts = payload.get("attempts")
+        if isinstance(attempts, dict):
+            self._attempts = {
+                str(key): dict(value)
+                for key, value in attempts.items()
+                if isinstance(value, dict)
+            }
         applied = payload.get("applied")
         if isinstance(applied, list):
             self._applied = {str(x) for x in applied if isinstance(x, str)}

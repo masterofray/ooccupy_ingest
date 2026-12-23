@@ -20,7 +20,10 @@ import html       as html_module
 from urllib.parse import urljoin
 from ..configs    import logger
 from .constants   import HIDDEN_HTML_TAGS, WHITESPACE_PATTERN
-from selectolax.parser import HTMLParser as SelectolaxHTMLParser
+try:
+    from selectolax.parser import HTMLParser as SelectolaxHTMLParser
+except ImportError:  # Keep source ingestion usable in minimal environments.
+    SelectolaxHTMLParser = None  # type: ignore[assignment,misc]
 
 _LINK_HREF_PATTERN     = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
 _INVALID_LINK_PREFIXES = ("#", "javascript:", "mailto:", "tel:")

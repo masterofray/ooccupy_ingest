@@ -14,6 +14,7 @@ __modified__   = "2026-12-14"
 
 import csv
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ooccupy_engine.digests import build_digest, write_digest_artifacts
@@ -22,11 +23,15 @@ from ooccupy_engine.search.matching import CandidateProfile
 from ooccupy_engine.core import RawJob
 
 
+def _iso_days_ago(days: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
 def test_digest_artifacts_are_written_and_html_is_escaped(tmp_path: Path) -> None:
     jobs = digest_jobs(
         [RawJob(
             title="Data Engineer <script>", company="Acme & Co", url="https://jobs.example.test/1",
-            description="Python and SQL", source="feed", published_at="2026-11-20T00:00:00Z",
+            description="Python and SQL", source="feed", published_at=_iso_days_ago(1),
         )],
         {"python": ["python"], "sql": ["sql"]},
     )
@@ -57,7 +62,7 @@ def test_digest_preserves_apply_url_and_source_attribution(tmp_path: Path) -> No
         [RawJob(
             title="Senior Data Scientist", company="Acme", url="https://himalayas.app/jobs/role-1",
             apply_url="https://apply.example.test/role-1", description="Python, SQL", source="himalayas",
-            published_at="2026-11-20T00:00:00Z", location="Indonesia", raw_meta=source_meta,
+            published_at=_iso_days_ago(1), location="Indonesia", raw_meta=source_meta,
         )],
         {},
     )

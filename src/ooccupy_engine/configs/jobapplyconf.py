@@ -22,6 +22,7 @@ __modified__   = "2026-12-18"
 
 import configparser
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -31,7 +32,6 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from .logger import configure_logging
 
 LOC_DIR = Path(__file__).resolve().parent
 CONFIG_INI_PATH = LOC_DIR / "configuration.ini"
@@ -103,7 +103,7 @@ _LOG_STREAM = (
     os.getenv("LOG_STREAM")
     or _ini_str(_PARSER, "logging", "stream", "stderr")
 ).strip().lower()
-_logger = configure_logging(level=_LOG_LEVEL, stream=_LOG_STREAM)
+_logger = logging.getLogger("ooccupy_engine")
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +112,7 @@ _logger = configure_logging(level=_LOG_LEVEL, stream=_LOG_STREAM)
 DEFAULT_PROFILE_RELATIVE = Path(_ini_str(_PARSER, "jobapply", "profile_file", "config/candidate_profile.yaml"))
 DEFAULT_ARTIFACTS_SUBDIR = _ini_str(_PARSER, "jobapply", "artifacts_subdir", "jobapply")
 DEFAULT_TRACKER_FILENAME = _ini_str(_PARSER, "jobapply", "tracker_filename", "application_tracker.json")
+DEFAULT_RESUME_URL = _ini_str(_PARSER, "jobapply", "resume_url", "https://arydatalabs.pages.dev/files/aryanto-cv.pdf")
 
 DEFAULT_MIN_SCORE        = _ini_int(_PARSER, "jobapply", "default_min_score", 30)
 MIN_SCORE_FLOOR          = _ini_int(_PARSER, "jobapply", "min_score_floor", 0)
@@ -154,14 +155,154 @@ OPENROUTER_REFERER       = _ini_str(
 )
 OPENROUTER_TITLE         = _ini_str(_PARSER, "jobapply", "openrouter_title", "OOccupy JobApply")
 
-DEFAULT_GEMINI_MODEL   = _ini_str(_PARSER, "jobapply", "gemini_model", "gemini-3.5-flash-lite")
+DEFAULT_GEMINI_MODEL   = _ini_str(_PARSER, "jobapply", "gemini_model", "gemini-3.8-flash")
 LLM_TIMEOUT_SEC        = _ini_float(_PARSER, "jobapply", "llm_timeout_sec", 60.0)
 LLM_TEMPERATURE        = _ini_float(_PARSER, "jobapply", "llm_temperature", 0.7)
 LLM_MAX_TOKENS         = _ini_int(_PARSER, "jobapply", "llm_max_tokens", 800)
+FILL_ACTION_TIMEOUT_MS = _ini_int(_PARSER, "jobapply", "fill_action_timeout_ms", 15000)
+FILL_NAVIGATION_TIMEOUT_MS = _ini_int(_PARSER, "jobapply", "fill_navigation_timeout_ms", 45000)
+FILL_SCREENSHOT_TIMEOUT_MS = _ini_int(_PARSER, "jobapply", "fill_screenshot_timeout_ms", 20000)
+FILL_SETTLE_MS = _ini_int(_PARSER, "jobapply", "fill_settle_ms", 1000)
+FILL_HTTP_TIMEOUT_SEC = _ini_float(_PARSER, "jobapply", "fill_http_timeout_sec", 30.0)
+DEFAULT_OLLAMA_CONNECT_TIMEOUT_SEC = _ini_float(_PARSER, "ollama_agent", "connect_timeout_sec", 15.0)
+DEFAULT_OLLAMA_HEALTH_TIMEOUT_SEC = _ini_float(_PARSER, "ollama_agent", "health_timeout_sec", 15.0)
 GEMINI_THINKING_BUDGET = _ini_int(_PARSER, "jobapply", "gemini_thinking_budget", 0)
 
 SERVICE_TITLE   = _ini_str(_PARSER, "jobapply", "service_title", "OOccupy JobApply")
 SERVICE_VERSION = _ini_str(_PARSER, "jobapply", "service_version", "1.4.2")
+
+# LLM provider settings: models are deployment configuration, never prompt output.
+DEFAULT_XAI_MODEL = _ini_str(_PARSER, "jobapply", "xai_model", "")
+XAI_BASE_URL = _ini_str(
+    _PARSER, "jobapply", "xai_base_url", "https://api.grok.com/v1/responses"
+)
+DEFAULT_PROVIDER_ORDER = _ini_csv(
+    _PARSER, "jobapply", "provider_order", "gemini,openrouter,xai,ollama"
+)
+
+STRICT_MODE_DEFAULT = _ini_bool(_PARSER, "jobapply.runtime", "strict_mode_default", False)
+
+@dataclass(frozen=True, slots=True)
+class JobApplySubmitConfig:
+    enabled: bool
+    confidence_threshold: float
+    ats_allowlist: tuple[str, ...]
+    max_per_run: int
+    max_per_day: int
+    delay_sec: float
+    stop_file: Path
+    screenshots_dir: Path
+    confirmation_texts: tuple[str, ...]
+    navigation_timeout_ms: int
+    action_timeout_ms: int
+    confirmation_timeout_ms: int
+
+
+def load_submit_config() -> JobApplySubmitConfig:
+    """Load all automatic-submission controls from configuration.ini."""
+    return JobApplySubmitConfig(
+        enabled=_ini_bool(_PARSER, "jobapply.submit", "enabled", True),
+        confidence_threshold=max(0.0, min(1.0, _ini_float(
+            _PARSER, "jobapply.submit", "confidence_threshold", 0.85
+        ))),
+        ats_allowlist=tuple(
+            item.casefold() for item in _ini_csv(
+                _PARSER, "jobapply.submit", "ats_allowlist", "greenhouse,lever,ashby"
+            )
+        ),
+        max_per_run=max(0, _ini_int(_PARSER, "jobapply.submit", "max_per_run", 5)),
+        max_per_day=max(0, _ini_int(_PARSER, "jobapply.submit", "max_per_day", 15)),
+        delay_sec=max(0.0, _ini_float(_PARSER, "jobapply.submit", "delay_sec", 5.0)),
+        stop_file=Path(_ini_str(
+            _PARSER, "jobapply.submit", "stop_file", "artifacts/jobapply/STOP"
+        )),
+        screenshots_dir=Path(_ini_str(
+            _PARSER, "jobapply.submit", "screenshots_dir", "artifacts/jobapply/submissions"
+        )),
+        confirmation_texts=tuple(
+            item.casefold() for item in _ini_csv(
+                _PARSER, "jobapply.submit", "confirmation_texts",
+                "thank you for applying,application submitted successfully,we received your application"
+            )
+        ),
+        navigation_timeout_ms=max(1000, _ini_int(
+            _PARSER, "jobapply.submit", "navigation_timeout_ms", 45000
+        )),
+        action_timeout_ms=max(1000, _ini_int(
+            _PARSER, "jobapply.submit", "action_timeout_ms", 15000
+        )),
+        confirmation_timeout_ms=max(1000, _ini_int(
+            _PARSER, "jobapply.submit", "confirmation_timeout_ms", 12000
+        )),
+    )
+
+@dataclass(frozen=True, slots=True)
+class TelegramNotifyConfig:
+    """Fail-soft Telegram queue-notification settings. Secrets are environment-only."""
+
+    enabled: bool
+    parse_mode: str
+    max_message_chars: int
+    title_max_chars: int
+    company_max_chars: int
+    reason_max_chars: int
+    application_url_max_chars: int
+    job_id_max_chars: int
+    artifact_path_max_chars: int
+    cover_letter_inline_max_chars: int
+    cover_letter_preview_chars: int
+    http_timeout_sec: float
+
+
+_TELEGRAM_PARSE_MODE = _ini_str(
+    _PARSER, "jobapply.notify.telegram", "parse_mode", "HTML"
+).strip()
+_TELEGRAM_PARSE_MODE = "" if _TELEGRAM_PARSE_MODE.casefold() in {"none", "off", ""} else _TELEGRAM_PARSE_MODE
+if _TELEGRAM_PARSE_MODE.casefold() == "html":
+    _TELEGRAM_PARSE_MODE = "HTML"
+elif _TELEGRAM_PARSE_MODE.casefold() == "markdownv2":
+    _TELEGRAM_PARSE_MODE = "MarkdownV2"
+elif _TELEGRAM_PARSE_MODE:
+    raise ValueError("Invalid Telegram parse_mode; expected HTML, MarkdownV2, or none.")
+
+
+def load_telegram_notify_config() -> TelegramNotifyConfig:
+    """Load Telegram presentation/timeout settings; never reads credentials."""
+    return TelegramNotifyConfig(
+        enabled=_ini_bool(_PARSER, "jobapply.notify.telegram", "enabled", False),
+        parse_mode=_TELEGRAM_PARSE_MODE,
+        max_message_chars=max(512, min(4096, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "max_message_chars", 3800
+        ))),
+        title_max_chars=max(32, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "title_max_chars", 180
+        )),
+        company_max_chars=max(32, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "company_max_chars", 140
+        )),
+        reason_max_chars=max(80, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "reason_max_chars", 500
+        )),
+        application_url_max_chars=max(100, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "application_url_max_chars", 900
+        )),
+        job_id_max_chars=max(32, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "job_id_max_chars", 180
+        )),
+        artifact_path_max_chars=max(80, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "artifact_path_max_chars", 500
+        )),
+        cover_letter_inline_max_chars=max(0, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "cover_letter_inline_max_chars", 600
+        )),
+        cover_letter_preview_chars=max(0, _ini_int(
+            _PARSER, "jobapply.notify.telegram", "cover_letter_preview_chars", 300
+        )),
+        http_timeout_sec=max(1.0, _ini_float(
+            _PARSER, "jobapply.notify.telegram", "http_timeout_sec", 10.0
+        )),
+    )
+
 
 # Regex helpers used across jobapply
 TITLE_SEPARATOR_RE = re.compile(r"[^a-z0-9]+")
@@ -238,6 +379,24 @@ DEFAULT_AGENTIC_ALERT_EMAIL     = _ini_str(_PARSER, "ollama_agent", "alert_email
 DEFAULT_SMTP_HOST               = _ini_str(_PARSER, "ollama_agent", "smtp_host", "smtp.gmail.com")
 DEFAULT_SMTP_PORT               = _ini_int(_PARSER, "ollama_agent", "smtp_port", 587)
 DEFAULT_SMTP_USE_TLS            = _ini_bool(_PARSER, "ollama_agent", "smtp_use_tls", True)
+DEFAULT_SMTP_TIMEOUT_SEC        = _ini_float(_PARSER, "ollama_agent", "smtp_timeout_sec", 20.0)
+DEFAULT_AGENT_SCREENING_QA_TEMPERATURE = _ini_float(_PARSER, "ollama_agent", "screening_qa_temperature", 0.35)
+DEFAULT_AGENT_SCREENING_QA_MAX_TOKENS = _ini_int(_PARSER, "ollama_agent", "screening_qa_max_tokens", 500)
+DEFAULT_AGENT_CUSTOM_QA_TEMPERATURE = _ini_float(_PARSER, "ollama_agent", "custom_qa_temperature", 0.35)
+DEFAULT_AGENT_CUSTOM_QA_MAX_TOKENS = _ini_int(_PARSER, "ollama_agent", "custom_qa_max_tokens", 220)
+DEFAULT_AGENT_COVER_LETTER_TEMPERATURE = _ini_float(_PARSER, "ollama_agent", "cover_letter_temperature", 0.6)
+DEFAULT_AGENT_COVER_LETTER_MAX_TOKENS = _ini_int(_PARSER, "ollama_agent", "cover_letter_max_tokens", 700)
+DEFAULT_AGENT_QUALITY_TEMPERATURE = _ini_float(_PARSER, "ollama_agent", "quality_temperature", 0.1)
+DEFAULT_AGENT_QUALITY_MAX_TOKENS = _ini_int(_PARSER, "ollama_agent", "quality_max_tokens", 300)
+DEFAULT_AGENT_QUALITY_MIN_WORDS = _ini_int(_PARSER, "ollama_agent", "quality_min_words", 120)
+DEFAULT_AGENT_PROFILE_CONTEXT_CHARS = _ini_int(_PARSER, "ollama_agent", "profile_context_max_chars", 1800)
+DEFAULT_AGENT_SCREENING_DESCRIPTION_CHARS = _ini_int(_PARSER, "ollama_agent", "screening_description_chars", 2200)
+DEFAULT_AGENT_CUSTOM_DESCRIPTION_CHARS = _ini_int(_PARSER, "ollama_agent", "custom_description_chars", 1500)
+DEFAULT_AGENT_JOB_DESCRIPTION_CHARS = _ini_int(_PARSER, "ollama_agent", "job_description_max_chars", 4000)
+DEFAULT_AGENT_SCREENING_STRENGTHS_LIMIT = _ini_int(_PARSER, "ollama_agent", "screening_strengths_limit", 5)
+DEFAULT_AGENT_SCREENING_GAPS_LIMIT = _ini_int(_PARSER, "ollama_agent", "screening_gaps_limit", 4)
+DEFAULT_AGENT_SECONDARY_SKILLS_LIMIT = _ini_int(_PARSER, "ollama_agent", "profile_secondary_skills_limit", 20)
+DEFAULT_AGENT_MAX_REVISIONS = _ini_int(_PARSER, "ollama_agent", "max_revision_count", 2)
 
 # ---------------------------------------------------------------------------
 # CAPTCHA solver defaults ([captcha])
@@ -312,6 +471,9 @@ class ApplicationConfig:
     ollama_model: str = DEFAULT_OLLAMA_MODEL
     ollama_api_key: str | None = None
     profile_data: dict[str, Any] | None = None
+    xai_api_key: str | None = None
+    xai_model: str = ""
+    provider_order: tuple[str, ...] = DEFAULT_PROVIDER_ORDER
 
 
 def read_profile(profile: Path | dict[str, Any]) -> dict[str, Any]:
@@ -356,11 +518,29 @@ def _extract_target_titles(profile: dict[str, Any]) -> tuple[str, ...]:
     return tuple()
 
 
+def validate_database_url(value: str | None) -> str | None:
+    """Reject non-PostgreSQL URLs before a database client receives them."""
+    if value is None or not str(value).strip():
+        return None
+    candidate = str(value).strip()
+    try:
+        parts = urlsplit(candidate)
+    except ValueError as exc:
+        raise ValueError("DATABASE_URL must be a valid postgres:// or postgresql:// DSN.") from exc
+    if parts.scheme.casefold() not in {"postgres", "postgresql"}:
+        raise ValueError("DATABASE_URL must use the postgres:// or postgresql:// scheme.")
+    if not parts.hostname or not parts.path.strip("/"):
+        raise ValueError("DATABASE_URL must include a PostgreSQL host and database name.")
+    if parts.username is None:
+        raise ValueError("DATABASE_URL must include PostgreSQL credentials or an authenticated service DSN.")
+    return candidate
+
+
 def _resolve_db_url() -> str | None:
     for name in ("DATABASE_URL", "NEON_DATABASE_URL"):
         value = os.getenv(name, "").strip()
         if value:
-            return value
+            return validate_database_url(value)
     return None
 
 
@@ -505,8 +685,10 @@ def load_config(
     database_url: str | None = None,
     openrouter_api_key: str | None = None,
     gemini_api_key: str | None = None,
+    xai_api_key: str | None = None,
     openrouter_model: str | None = None,
     gemini_model: str | None = None,
+    xai_model: str | None = None,
     cover_letter_enabled: bool | None = None,
     cover_letter_model: str | None = None,
     profile_cv_text: str | None = None,
@@ -525,9 +707,10 @@ def load_config(
         else load_tracker_path(profile_source)
     )
 
+    profile_cv_url = str(profile_data.get("cv_url") or profile_data.get("resume_url") or "").strip()
     raw_resume = (
         resume_url if resume_url is not None
-        else os.getenv("JOBAPPLY_CV_URL", "").strip()
+        else os.getenv("JOBAPPLY_CV_URL", "").strip() or profile_cv_url or DEFAULT_RESUME_URL
     )
     safe_resume = _safe_https_url(raw_resume)
     if safe_resume is None:
@@ -544,7 +727,13 @@ def load_config(
         else int(os.getenv("JOBAPPLY_LIMIT") or profile_data.get("limit", DEFAULT_LIMIT))
     )
 
-    resolved_db = database_url if database_url is not None else _resolve_db_url()
+    resolved_db = validate_database_url(
+        database_url if database_url is not None else _resolve_db_url()
+    )
+    resolved_xai = (
+        xai_api_key if xai_api_key is not None
+        else os.getenv("XAI_API_KEY", "").strip() or None
+    )
     resolved_or = (
         openrouter_api_key if openrouter_api_key is not None
         else os.getenv("OPENROUTER_API_KEY", "").strip() or None
@@ -565,7 +754,7 @@ def load_config(
     env_disabled = env_toggle in {"0", "false", "no", "off"}
     if cover_letter_enabled is None:
         cover_letter_enabled = (
-            resolved_or is not None or resolved_gem is not None or has_external_ollama
+            resolved_or is not None or resolved_gem is not None or resolved_xai is not None or has_external_ollama
         ) and not env_disabled
 
     resolved_model = (
@@ -587,6 +776,18 @@ def load_config(
         or os.getenv("GEMINI_MODEL", "").strip()
         or DEFAULT_GEMINI_MODEL
     )
+    resolved_xai_model = (
+        xai_model
+        or os.getenv("XAI_MODEL", "").strip()
+        or DEFAULT_XAI_MODEL
+    )
+    provider_order = _ini_csv(
+        _PARSER, "jobapply", "provider_order", ",".join(DEFAULT_PROVIDER_ORDER)
+    )
+    provider_order = tuple(
+        item.casefold() for item in os.getenv("AI_PROVIDER_ORDER", ",".join(provider_order)).split(",")
+        if item.strip()
+    )
 
     return ApplicationConfig(
         target_titles=target_titles,
@@ -598,8 +799,11 @@ def load_config(
         database_url=resolved_db,
         openrouter_api_key=resolved_or,
         gemini_api_key=resolved_gem,
+        xai_api_key=resolved_xai,
         openrouter_model=resolved_openrouter_model,
         gemini_model=resolved_gemini_model,
+        xai_model=resolved_xai_model,
+        provider_order=provider_order,
         cover_letter_enabled=cover_letter_enabled,
         cover_letter_model=resolved_model,
         profile_cv_text=resolved_cv_text,

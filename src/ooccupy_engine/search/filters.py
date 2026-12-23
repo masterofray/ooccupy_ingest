@@ -14,6 +14,8 @@ class SearchFilters:
     minimum_score: int = 0
     minimum_quality: int = 0
     remote_only: bool = False
+    fully_remote_only: bool = False
+    eligible_country_code: str | None = None
     max_age_days: int | None = None
     include_tags: tuple[str, ...] = ()
     exclude_tags: tuple[str, ...] = ()
@@ -50,12 +52,35 @@ def filter_jobs(
             continue
         if filters.remote_only and not job.is_remote:
             continue
+        if filters.fully_remote_only and job.remote_type != "fully_remote":
+            continue
+        if filters.eligible_country_code:
+            meta = job.raw_meta if isinstance(job.raw_meta, dict) else {}
+            restricted = meta.get("candidate_country_codes") or []
+            if isinstance(restricted, str):
+                restricted = [restricted]
+            restricted_codes = {str(item).upper() for item in restricted if isinstance(item, str)}
+            region_codes = meta.get("candidate_region_codes") or []
+            if isinstance(region_codes, str):
+                region_codes = [region_codes]
+            accepted_regions = {str(item).upper() for item in region_codes if isinstance(item, str)}
+            candidate_code = filters.eligible_country_code.upper()
+            if restricted_codes and not bool(meta.get("worldwide_eligibility")) and candidate_code not in restricted_codes:
+                continue
+            if accepted_regions and not ({"APAC"} & accepted_regions) and not bool(meta.get("worldwide_eligibility")):
+                continue
+            if not restricted_codes and not accepted_regions and not bool(meta.get("worldwide_eligibility")):
+                # No structured country signal means we retain the role for review;
+                # text-based exclusions remain controlled by keywords_none.
+                pass
         if job.company_norm in blocked:
             continue
         if sources and job.source.casefold() not in sources:
             continue
         job_tags = {item.casefold() for item in job.tags}
-        if include_tags and not include_tags.issubset(job_tags):
+        # Include tags are alternatives (OR), not requirements that every role
+        # carry every category label (AND). A posting may be tagged ML OR Python.
+        if include_tags and not include_tags.intersection(job_tags):
             continue
         if exclude_tags.intersection(job_tags):
             continue
