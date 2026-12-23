@@ -331,12 +331,16 @@ jobs:
           ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
           JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}
+          ARBEITNOW_API         : ${{ vars.ARBEITNOW_API || 'https://www.arbeitnow.com/api/job-board-api' }}
+          FINDWORK_LINK         : ${{ vars.FINDWORK_LINK || 'https://findwork.dev/api/jobs/' }}
           CAREERJET_API_KEY     : ${{ secrets.CAREERJET_API_KEY }}
-          CAREERJET_USER_IP     : ${{ vars.CAREERJET_USER_IP }}
+          CAREERJET_USER_IP     : ${{ secrets.CAREERJET_USER_IP || vars.CAREERJET_USER_IP }}
+          CAREERJET_REFERER     : ${{ vars.CAREERJET_REFERER }}
           FINDWORK_API_KEY      : ${{ secrets.FINDWORK_API_KEY }}
           REED_API_KEY          : ${{ secrets.REED_API_KEY }}
           JOBSPIPE_API_KEY      : ${{ secrets.JOBSPIPE_API_KEY }}
           TEAMTAILOR_API_KEY    : ${{ secrets.TEAMTAILOR_API_KEY }}
+          CANDIDATE_PROFILE_FILE: config/candidate_profile.yaml
         shell: bash
         run: |
           echo "=== Pipeline Debug Info ==="
@@ -349,7 +353,7 @@ jobs:
           echo "Chrome      : $(google-chrome --version 2>/dev/null || echo 'not available')"
           echo "ChromeDriver: $(chromedriver --version 2>/dev/null || echo 'not available')"
           echo "=== Secrets Presence Check (values redacted) ==="
-          for var in NEON_INGEST_URL INGEST_API_KEY APPLIER_API_KEY AUTHENTICJOBS_API_KEY ADZUNA_APP_ID ADZUNA_APP_KEY JOOBLE_API_URL CAREERJET_API_KEY CAREERJET_USER_IP FINDWORK_API_KEY REED_API_KEY JOBSPIPE_API_KEY TEAMTAILOR_API_KEY; do
+          for var in NEON_INGEST_URL INGEST_API_KEY APPLIER_API_KEY AUTHENTICJOBS_API_KEY ADZUNA_APP_ID ADZUNA_APP_KEY JOOBLE_API_URL ARBEITNOW_API FINDWORK_LINK CAREERJET_API_KEY CAREERJET_USER_IP CAREERJET_REFERER FINDWORK_API_KEY REED_API_KEY JOBSPIPE_API_KEY TEAMTAILOR_API_KEY CANDIDATE_PROFILE_FILE; do
             if [[ -n "${!var:-}" ]]; then
               echo "  $var: [SET]"
             else
@@ -365,12 +369,16 @@ jobs:
           ADZUNA_APP_ID         : ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY        : ${{ secrets.ADZUNA_APP_KEY }}
           JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}
+          ARBEITNOW_API         : ${{ vars.ARBEITNOW_API || 'https://www.arbeitnow.com/api/job-board-api' }}
+          FINDWORK_LINK         : ${{ vars.FINDWORK_LINK || 'https://findwork.dev/api/jobs/' }}
           CAREERJET_API_KEY     : ${{ secrets.CAREERJET_API_KEY }}
-          CAREERJET_USER_IP     : ${{ vars.CAREERJET_USER_IP }}
+          CAREERJET_USER_IP     : ${{ secrets.CAREERJET_USER_IP || vars.CAREERJET_USER_IP }}
+          CAREERJET_REFERER     : ${{ vars.CAREERJET_REFERER }}
           FINDWORK_API_KEY      : ${{ secrets.FINDWORK_API_KEY }}
           REED_API_KEY          : ${{ secrets.REED_API_KEY }}
           JOBSPIPE_API_KEY      : ${{ secrets.JOBSPIPE_API_KEY }}
           TEAMTAILOR_API_KEY    : ${{ secrets.TEAMTAILOR_API_KEY }}
+          CANDIDATE_PROFILE_FILE: config/candidate_profile.yaml
         shell: bash
         run: |
           mkdir -p artifacts
@@ -401,7 +409,30 @@ jobs:
             fi
             exit $EXIT_CODE
           fi
-          echo "OK: Pipeline completed successfully"
+          if [[ -f artifacts/source_diagnostics.json ]]; then
+            HEALTH="$(jq -r '.health_verdict // "UNKNOWN"' artifacts/source_diagnostics.json 2>/dev/null || echo UNKNOWN)"
+            READY="$(jq -r '.sources_ready // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            FETCHED="$(jq -r '.raw_jobs_fetched // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            FAILED="$(jq -r '.sources_failed // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            echo "Source health: $HEALTH | ready=$READY | fetched=$FETCHED | failed=$FAILED"
+            {
+              echo "### OOCCupy source ingestion"
+              echo "| Metric | Result |"
+              echo "|---|---:|"
+              echo "| Health verdict | $HEALTH |"
+              echo "| Ready sources | $READY |"
+              echo "| Jobs fetched | $FETCHED |"
+              echo "| Failed sources | $FAILED |"
+              echo
+              echo "See \`source_diagnostics.json\` for per-source status and missing environment-variable names."
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$HEALTH" != "HEALTHY" ]]; then
+              echo "::warning::Ingestion completed with source-health verdict $HEALTH; inspect artifacts/source_diagnostics.json."
+            fi
+          else
+            echo "::warning::source_diagnostics.json was not produced; source completeness could not be assessed."
+          fi
+          echo "Pipeline command completed; inspect source health and fetched-job counts before treating this run as complete."
 
       # ===== jobapply bridge: consume the digest JSON already in artifacts/ =====
       - name: Locate digest JSON in artifacts
@@ -443,7 +474,7 @@ jobs:
           OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_MODEL:     ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
-          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
           OLLAMA_BASE_URL:      ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
           OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
           OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
@@ -493,9 +524,9 @@ jobs:
           ls -laR artifacts/jobapply/ 2>/dev/null || echo "(none)"
           exit $RC
 
-      - name: Run jobapply Ollama Agent (Colab / Kaggle, optional)
+      - name: Run jobapply Agent (vLLM primary, Gemini / OpenRouter fallback)
         id: jobapply_agent
-        if: always() && steps.digest_json.outputs.path != '' && (vars.OLLAMA_BASE_URL != '' || vars.COLAB_API_URL != '' || vars.KAGGLE_API_URL != '')
+        if: always() && steps.digest_json.outputs.path != ''
         continue-on-error: true
         shell: bash
         env:
@@ -505,7 +536,7 @@ jobs:
           OLLAMA_MODEL:         ${{ vars.OLLAMA_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL || 'qwen2.5:7b-instruct' }}
           OLLAMA_API_KEY:       ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
           GEMINI_API_KEY:       ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          GEMINI_MODEL:         ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
           OPENROUTER_API_KEY:   ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL:    ${{ vars.OPENROUTER_MODEL || 'openrouter/free' }}
           XAI_API_KEY:          ${{ secrets.XAI_API_KEY }}
@@ -521,6 +552,15 @@ jobs:
         run: |
           set -uo pipefail
           DIGEST_JSON="${{ steps.digest_json.outputs.path }}"
+          if [[ -z "${OLLAMA_BASE_URL:-}" && -z "${GEMINI_API_KEY:-}" && -z "${OPENROUTER_API_KEY:-}" && -z "${XAI_API_KEY:-}" ]]; then
+            echo "::warning::Agentic evaluation skipped: configure the vLLM gateway or GEMINI_API_KEY / OPENROUTER_API_KEY."
+            exit 0
+          fi
+          if [[ -n "${OLLAMA_BASE_URL:-}" ]]; then
+            echo "Agent backend: vLLM primary with Gemini / OpenRouter fallback"
+          else
+            echo "Agent backend: cloud-only (Gemini / OpenRouter)"
+          fi
           uv run --frozen --extra jobapply python -m ooccupy_engine.jobapply agent \
             --profile "${JOBAPPLY_PROFILE}" \
             --digest-file "$DIGEST_JSON" \
