@@ -625,3 +625,309 @@ jobs:
           path: artifacts/jobapply/submissions/
           if-no-files-found: warn
           retention-days: 14
+
+  apply_ready:
+    name: Apply all READY ATS applications
+    needs: ingest
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.submit_applications == true &&
+      inputs.dry_run == false &&
+      inputs.application_kit == '' &&
+      vars.JOBAPPLY_ALLOW_SUBMIT == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONPATH: src
+      LOG_LEVEL: ${{ vars.LOG_LEVEL || 'INFO' }}
+      JOBAPPLY_ALLOW_SUBMIT: ${{ vars.JOBAPPLY_ALLOW_SUBMIT }}
+      JOBAPPLY_PROFILE: config/candidate_profile.yaml
+      JOBAPPLY_MAX_BATCH: ${{ vars.JOBAPPLY_MAX_BATCH || '10' }}
+      OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL || vars.COLAB_API_URL || vars.KAGGLE_API_URL }}
+      OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || vars.VLLM_MODEL || vars.COLAB_MODEL || vars.KAGGLE_MODEL }}
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY || secrets.COLAB_API_KEY || secrets.KAGGLE_API_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL || secrets.NEON_DATABASE_URL }}
+      JOBAPPLY_CV_URL: ${{ secrets.JOBAPPLY_CV_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare submissions artifact directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/jobapply/submissions
+          : > artifacts/jobapply/submissions/run_started.txt
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download ingestion artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ooccupy-data-engine-artifacts-${{ github.run_id }}
+          path: artifacts
+
+      - name: Discover all READY application kits
+        id: discover
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("artifacts/jobapply/agent_kits")
+          try:
+              cap = int(os.environ["JOBAPPLY_MAX_BATCH"])
+          except (KeyError, TypeError, ValueError) as exc:
+              raise SystemExit("JOBAPPLY_MAX_BATCH must be a positive integer") from exc
+          if cap < 1:
+              raise SystemExit("JOBAPPLY_MAX_BATCH must be a positive integer")
+
+          candidates = sorted(
+              (path for path in root.rglob("*.json") if path.is_file()) if root.exists() else [],
+              key=lambda path: (path.relative_to(root).as_posix().casefold(), path.relative_to(root).as_posix()),
+          )
+          ready = []
+          for path in candidates:
+              try:
+                  kit = json.loads(path.read_text(encoding="utf-8"))
+              except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                  print(f"::warning::Ignoring unreadable application kit {path}: {type(exc).__name__}")
+                  continue
+              if isinstance(kit, dict) and kit.get("decision") == "APPLY_READY":
+                  ready.append(path)
+
+          selected = ready[:cap]
+          print(f"Found {len(ready)} APPLY_READY kit(s); cap={cap}; selected={len(selected)}.")
+          if len(ready) > cap:
+              print(f"::notice::Truncating {len(ready)} READY kits to {cap}; ordering is ascending relative filename.")
+          if not selected:
+              print("::notice::No READY application kits found — nothing to submit.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"ready_count={len(selected)}\n")
+              output.write("kit_paths<<EOF\n")
+              output.write("\n".join(path.as_posix() for path in selected) + "\nEOF\n")
+          PY
+
+      - name: Set up uv
+        if: steps.discover.outputs.ready_count != '0'
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+
+      - name: Resolve dependency lock for the isolated apply-ready job
+        if: steps.discover.outputs.ready_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv lock
+
+      - name: Install browser and jobapply dependencies
+        if: steps.discover.outputs.ready_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra jobapply --extra browser
+          uv run playwright install --with-deps chromium
+
+      - name: Validate auto-apply prerequisites
+        if: steps.discover.outputs.ready_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$JOBAPPLY_ALLOW_SUBMIT" == "true" ]] || { echo "::error::JOBAPPLY_ALLOW_SUBMIT must be true"; exit 1; }
+          [[ "$DATABASE_URL" == postgres://* || "$DATABASE_URL" == postgresql://* ]] || { echo "::error::DATABASE_URL must be a PostgreSQL DSN"; exit 1; }
+          [[ "$OLLAMA_BASE_URL" == https://* ]] || { echo "::error::OLLAMA_BASE_URL must be the public HTTPS gateway root"; exit 1; }
+          [[ -n "$OLLAMA_API_KEY" && -n "$OLLAMA_MODEL" ]] || { echo "::error::OLLAMA_API_KEY and OLLAMA_MODEL are required"; exit 1; }
+          [[ "$JOBAPPLY_CV_URL" == https://* ]] || { echo "::error::JOBAPPLY_CV_URL must be an HTTPS resume URL"; exit 1; }
+          [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_CHAT_ID" ]] || { echo "::error::Telegram bot token and chat ID are required for failure and NEEDS_HUMAN alerts"; exit 1; }
+          [[ "$JOBAPPLY_MAX_BATCH" =~ ^[1-9][0-9]*$ ]] || { echo "::error::JOBAPPLY_MAX_BATCH must be a positive integer"; exit 1; }
+          test -f sql/migrations/008_application_attempt_ledger.sql || { echo "::error::Application attempt ledger migration missing"; exit 1; }
+
+      - name: Pre-flight authenticated vLLM gateway health check
+        if: steps.discover.outputs.ready_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODELS_URL="${OLLAMA_BASE_URL%/}/v1/models"
+          if ! curl --fail --silent --show-error \
+            --connect-timeout 5 --max-time 10 \
+            --retry 2 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Bearer ${OLLAMA_API_KEY}" \
+            "$MODELS_URL" -o "$RUNNER_TEMP/ollama-models.json"; then
+            python - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+          text = (
+              "OOccupy apply_ready aborted: authenticated vLLM gateway health check failed. "
+              "No application submissions were started."
+          )
+          url = f"https://api.telegram.org/bot{token}/sendMessage"
+          request = urllib.request.Request(
+              url,
+              data=urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode("utf-8"),
+              headers={"Content-Type": "application/x-www-form-urlencoded"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=10) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+                  if response.status != 200 or not result.get("ok"):
+                      raise RuntimeError("Telegram API returned a non-ok response")
+          except Exception as exc:
+              print(f"::warning::Gateway failure alert could not be sent to Telegram ({type(exc).__name__}).")
+          PY
+            echo "::error::vLLM gateway pre-flight failed after 2 retries; stopping before application submissions."
+            exit 1
+          fi
+          echo "Authenticated vLLM gateway /v1/models check passed."
+
+      - name: Install PostgreSQL client and apply idempotent submission ledger migration
+        if: steps.discover.outputs.ready_count != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql-client
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/008_application_attempt_ledger.sql
+
+      - name: Submit each READY kit with per-kit fault isolation
+        if: steps.discover.outputs.ready_count != '0'
+        shell: bash
+        env:
+          READY_KIT_PATHS: ${{ steps.discover.outputs.kit_paths }}
+        run: |
+          set -euo pipefail
+          SUBMISSIONS_ROOT="artifacts/jobapply/submissions"
+          mkdir -p "$SUBMISSIONS_ROOT"
+
+          while IFS= read -r KIT; do
+            [[ -n "$KIT" ]] || continue
+            KIT_NAME="$(basename "${KIT%.json}")"
+            REPORT_DIR="$SUBMISSIONS_ROOT/$KIT_NAME"
+            mkdir -p "$REPORT_DIR"
+            echo "=== APPLY_READY kit: $KIT ==="
+
+            # The CLI writes one submission_report.json for this kit. Blank the
+            # CLI notifier credentials so all NEEDS_HUMAN cases are sent once below.
+            set +e
+            TELEGRAM_BOT_TOKEN='' TELEGRAM_CHAT_ID='' uv run python -m ooccupy_engine.jobapply fill \
+              --profile "$JOBAPPLY_PROFILE" \
+              --kits-dir artifacts/jobapply/agent_kits \
+              --kit-file "$KIT" \
+              --screenshots-dir "$REPORT_DIR" \
+              --max-jobs 1 \
+              --submit \
+              --strict > "$REPORT_DIR/cli.log" 2>&1
+            KIT_RC=$?
+            set -e
+
+            printf '%s\n' "$KIT_RC" > "$REPORT_DIR/exit_code.txt"
+            cat "$REPORT_DIR/cli.log"
+            echo "Recorded exit code $KIT_RC for $KIT"
+          done <<< "$READY_KIT_PATHS"
+
+          python - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          root = Path("artifacts/jobapply/submissions")
+          report_count = 0
+          failed = []
+          human = []
+
+          for folder in sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name.casefold()):
+              report_path = folder / "submission_report.json"
+              rc_path = folder / "exit_code.txt"
+              try:
+                  exit_code = int(rc_path.read_text(encoding="utf-8").strip())
+              except (OSError, ValueError):
+                  exit_code = 127
+              if not report_path.is_file():
+                  print(f"KIT_RESULT name={folder.name} exit_code={exit_code} outcome=NO_REPORT")
+                  failed.append(folder.name)
+                  continue
+              try:
+                  payload = json.loads(report_path.read_text(encoding="utf-8"))
+                  kit_reports = payload.get("reports", [])
+              except (OSError, UnicodeError, json.JSONDecodeError):
+                  kit_reports = []
+              if not kit_reports:
+                  print(f"KIT_RESULT name={folder.name} exit_code={exit_code} outcome=NO_REPORT_ROWS")
+                  failed.append(folder.name)
+                  continue
+
+              report_count += len(kit_reports)
+              for item in kit_reports:
+                  outcome = str(item.get("outcome") or "UNKNOWN")
+                  job_id = str(item.get("job_id") or "unknown")
+                  reason = str(item.get("reason") or "")
+                  print(f"KIT_RESULT name={folder.name} exit_code={exit_code} outcome={outcome} job_id={job_id}")
+                  if outcome == "SKIPPED" and reason in {
+                      "already_present_in_local_tracker",
+                      "already_present_in_database",
+                  }:
+                      print(f"SKIP (already attempted): {job_id}")
+                  elif outcome == "NEEDS_HUMAN":
+                      human.append(item)
+                  elif outcome == "FAILED":
+                      failed.append(f"{folder.name}:{job_id}")
+
+          if human:
+              lines = [f"OOccupy NEEDS_HUMAN review queue ({len(human)} job(s))"]
+              for index, item in enumerate(human, start=1):
+                  title = str(item.get("title") or "(untitled)").replace("\n", " ")[:70]
+                  company = str(item.get("company") or "(unknown company)").replace("\n", " ")[:50]
+                  job_id = str(item.get("job_id") or "unknown")[:48]
+                  reason = str(item.get("reason") or "human review required").replace("\n", " ")[:140]
+                  lines.append(f"{index}. {title} | {company} | {job_id} | {reason}")
+              message = "\n".join(lines)
+              if len(message) > 3900:
+                  message = message[:3890] + "\n[truncated; see ooccupy-submissions artifact]"
+              token = os.environ["TELEGRAM_BOT_TOKEN"]
+              chat_id = os.environ["TELEGRAM_CHAT_ID"]
+              request = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/sendMessage",
+                  data=urllib.parse.urlencode({"chat_id": chat_id, "text": message}).encode("utf-8"),
+                  headers={"Content-Type": "application/x-www-form-urlencoded"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(request, timeout=10) as response:
+                  body = json.loads(response.read().decode("utf-8"))
+                  if response.status != 200 or not body.get("ok"):
+                      raise RuntimeError("Telegram API returned a non-ok response")
+              print(f"Sent one batched Telegram NEEDS_HUMAN message for {len(human)} job(s).")
+
+          if failed:
+              print(f"::error::Batch completed with failed kit(s): {', '.join(failed)}")
+              raise SystemExit(1)
+          print(f"Batch finished: {report_count} report(s), {len(human)} NEEDS_HUMAN item(s).")
+          PY
+
+      - name: Upload auto-apply screenshots and JSON reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ooccupy-submissions-${{ github.run_id }}
+          path: artifacts/jobapply/submissions/
+          if-no-files-found: warn
+          retention-days: 14
