@@ -29,6 +29,56 @@ from .parse_helpers  import (_string,
                              _salary_text)
 
 
+_GEO_COUNTRY_ALIASES: dict[str, str] = {
+    "indonesia": "ID", "indonesian": "ID",
+    "singapore": "SG", "malaysia": "MY", "philippines": "PH",
+    "thailand": "TH", "vietnam": "VN", "viet nam": "VN",
+    "india": "IN", "pakistan": "PK", "bangladesh": "BD",
+    "sri lanka": "LK", "nepal": "NP", "japan": "JP", "south korea": "KR",
+    "korea": "KR", "china": "CN", "taiwan": "TW", "hong kong": "HK",
+    "australia": "AU", "new zealand": "NZ",
+    "united states": "US", "usa": "US", "u.s.": "US", "canada": "CA",
+    "united kingdom": "GB", "uk": "GB", "ireland": "IE",
+    "germany": "DE", "france": "FR", "spain": "ES", "italy": "IT",
+    "netherlands": "NL", "belgium": "BE", "sweden": "SE", "norway": "NO",
+    "denmark": "DK", "finland": "FI", "switzerland": "CH", "poland": "PL",
+    "portugal": "PT", "austria": "AT", "romania": "RO", "czech republic": "CZ",
+    "brazil": "BR", "mexico": "MX", "argentina": "AR", "colombia": "CO",
+    "south africa": "ZA", "nigeria": "NG", "kenya": "KE", "egypt": "EG",
+    "united arab emirates": "AE", "uae": "AE", "israel": "IL", "turkey": "TR",
+}
+
+
+def _infer_geo_eligibility(value: str) -> tuple[list[str], list[str], bool]:
+    """Infer explicit country/region restrictions from a provider location string.
+
+    Unknown location text is not promoted to worldwide eligibility. It remains
+    unclassified for human review by the normal matching/eligibility pipeline.
+    """
+    folded = " ".join(value.casefold().replace("/", " ").split())
+    country_codes: set[str] = set()
+    for label, code in _GEO_COUNTRY_ALIASES.items():
+        if re.search(rf"(?<![a-z]){re.escape(label)}(?![a-z])", folded):
+            country_codes.add(code)
+
+    region_codes: set[str] = set()
+    region_patterns = {
+        "APAC": ("apac", "asia-pacific", "asia pacific", "asia"),
+        "EUROPE": ("europe", "european union", "emea"),
+        "AMERICAS": ("americas", "north america", "south america", "latin america"),
+        "AFRICA": ("africa",),
+        "MIDDLE_EAST": ("middle east",),
+    }
+    for code, labels in region_patterns.items():
+        if any(label in folded for label in labels):
+            region_codes.add(code)
+
+    worldwide = any(term in folded for term in (
+        "worldwide", "anywhere", "global", "work from anywhere", "open to all countries",
+    ))
+    return sorted(country_codes), sorted(region_codes), worldwide
+
+
 def _parse_hn_jobs(data: Any, source: SourceConfig) -> list[RawJob]:
     """Parse hiring comments in the common `Company | Role | Location` convention."""
     try:
@@ -138,7 +188,7 @@ def parse_json_jobs(data: Any, source: SourceConfig) -> list[RawJob]:
             "careerjet"       : "jobs",
             "findwork"        : "results",
             "themuse"         : "results",
-            "reed"            : "results",
+            "reed"            : None,
             "jobspipe"        : "data",
             "jobtech"         : "hits.hits",
             "mycareersfuture" : "results",
@@ -212,12 +262,18 @@ def parse_json_jobs(data: Any, source: SourceConfig) -> list[RawJob]:
                         title, company, url, apply_url = row.get("jobTitle"), row.get("companyName"), row.get("url"), row.get("applyUrl") or row.get("url")
                         description, published_at, location = row.get("jobDescription") or row.get("jobExcerpt"), row.get("pubDate"), row.get("jobGeo")
                         salary = _salary_text(row)
+                        job_geo = str(row.get("jobGeo") or "").strip()
+                        geo_country_codes, geo_region_codes, worldwide_eligibility = _infer_geo_eligibility(job_geo)
                         extra  = {
-                            "provider_id"   : row.get("id"),
-                            "job_industry"  : row.get("jobIndustry"),
-                            "job_level"     : row.get("jobLevel"),
-                            "job_type"      : row.get("jobType"),
-                            "salary_period" : row.get("salaryPeriod"),
+                            "provider_id"            : row.get("id"),
+                            "job_industry"           : row.get("jobIndustry"),
+                            "job_level"              : row.get("jobLevel"),
+                            "job_type"               : row.get("jobType"),
+                            "salary_period"          : row.get("salaryPeriod"),
+                            "jobicy_geo"             : job_geo,
+                            "candidate_country_codes": geo_country_codes,
+                            "candidate_region_codes" : geo_region_codes,
+                            "worldwide_eligibility"  : worldwide_eligibility,
                         }
                     case "arbeitnow":
                         title, company, url = row.get("title"), row.get("company_name"), row.get("url")
@@ -294,7 +350,7 @@ def parse_json_jobs(data: Any, source: SourceConfig) -> list[RawJob]:
                         description, published_at, location = row.get("description"), row.get("date"), row.get("locations")
                     case "findwork":
                         title, company, url, apply_url = row.get("role") or row.get("title"), row.get("company_name") or row.get("company"), row.get("url"), row.get("url")
-                        description, published_at, location = row.get("text") or row.get("description"), row.get("date_posted"), row.get("location")
+                        description, published_at, location = row.get("text") or row.get("description"), row.get("date_posted") or row.get("pub_date"), row.get("location")
                     case "themuse":
                         company = row.get("company")
                         title, url = row.get("name"), _lookup(row, "refs.landing_page")
