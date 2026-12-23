@@ -628,11 +628,13 @@ jobs:
 
   apply_ready:
     name: Apply all READY ATS applications
-    needs: ingest
+    needs: [ingest]
     if: >-
+      always() &&
+      needs.ingest.result == 'success' &&
       github.event_name == 'workflow_dispatch' &&
-      inputs.submit_applications == true &&
-      inputs.dry_run == false &&
+      (inputs.submit_applications == true || inputs.submit_applications == 'true') &&
+      (inputs.dry_run == false || inputs.dry_run == 'false') &&
       inputs.application_kit == '' &&
       vars.JOBAPPLY_ALLOW_SUBMIT == 'true'
     runs-on: ubuntu-latest
