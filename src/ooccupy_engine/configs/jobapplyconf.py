@@ -155,7 +155,7 @@ OPENROUTER_REFERER       = _ini_str(
 )
 OPENROUTER_TITLE         = _ini_str(_PARSER, "jobapply", "openrouter_title", "OOccupy JobApply")
 
-DEFAULT_GEMINI_MODEL   = _ini_str(_PARSER, "jobapply", "gemini_model", "gemini-3.5-flash-lite")
+DEFAULT_GEMINI_MODEL   = _ini_str(_PARSER, "jobapply", "gemini_model", "gemini-3.8-flash")
 LLM_TIMEOUT_SEC        = _ini_float(_PARSER, "jobapply", "llm_timeout_sec", 60.0)
 LLM_TEMPERATURE        = _ini_float(_PARSER, "jobapply", "llm_temperature", 0.7)
 LLM_MAX_TOKENS         = _ini_int(_PARSER, "jobapply", "llm_max_tokens", 800)
