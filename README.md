@@ -117,13 +117,13 @@ See `src/ooccupy_engine/agentic/README.md` for the full end-user guide and FAQ.
 
 ### Colab / Kaggle Ollama Notebook (`notebooks/`)
 
-`notebooks/ooccupy_agentic.ipynb` turns a free **Google Colab** or **Kaggle** session into a private Ollama server for `agentic/`:
+`notebooks/ooccupy_agentic_vllm.ipynb` turns a free **Google Colab** or **Kaggle** session into a private Ollama server for `agentic/`:
 
 * Top **`#@param` Control Panel** to choose `RUN_MODE` (`auto`, `gpu`, or `cpu`), `MODEL_CHOICE`, and `CUSTOM_MODEL`.
 
 * **Memory & anti-OOM guardrails** (`OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_NUM_GPU=0` in CPU mode, and watchdog auto-unload via `keep_alive=0`) to prevent sudden kernel restarts.
 
-* **Model pull failover** and **tunnel failover** (Cloudflare `trycloudflare.com` → `ngrok` when `NGROK_AUTHTOKEN` is set). Ollama remains on `127.0.0.1:11434`; a separate bearer-token gateway is exposed through the tunnel.
+* **Model pull failover** and **tunnel failover** (ngrok → zrok → Cloudflare Quick Tunnel, with Cloudflare as the final fallback). Ollama remains on `127.0.0.1:11434`; a separate bearer-token gateway is exposed through the tunnel.
 
 * **Rotating file logs** (`logs/colab_agent.log`, rotated at 5 MB) plus optional **email alerts** on error or session duration warning (`MAX_SESSION_WARN_HOURS`, default `10.0`).
 
@@ -143,9 +143,9 @@ See `notebooks/scheduling/INSTRUCTION.md` for the setup guide and Pre-Schedule V
 
 ## 3. API/RSS-first source catalog and policy gates
 
-`config/sources.yaml` is now a declarative catalog with **43 entries**: the 35 sources in the supplied list plus 8 compatibility sources retained from the earlier repositories. Five sources are enabled by default: Remote OK, Remotive, Himalayas, We Work Remotely, and Jobicy. The rest are gated until their current endpoint, response schema, provider terms, attribution, credentials, and intended use have been reviewed.
+`config/sources.yaml` is a declarative catalog of supplied and compatibility sources. The active remote-feed set is broader than the original core list and includes RemoteYeah and DevRemotely in addition to Remote OK, Remotive, Himalayas, We Work Remotely, Jobicy and Arbeitnow. Public feeds/APIs available without credentials include Remote OK, Remotive, Himalayas, We Work Remotely, Jobicy, Arbeitnow, RemoteYeah and DevRemotely. Jooble is enabled when `JOOBLE_API_URL` contains the complete country-specific endpoint/key; the collector caps it at eight requests per run and 100 per day. Adzuna, Findwork and Reed become ready when their credentials are present. Careerjet and other owner/contract-gated sources remain gated until their provider-specific setup and usage terms have been reviewed.
 
-The collector prefers official API/RSS access over browser automation. Every connector can declare a `source_group`; if an API or RSS connector exists for a group, Selenium fallbacks in that group are suppressed even when the feed is temporarily not pollable. Browser collection remains available for genuinely browser-only sites with no official connector in the registry.
+The collector prefers official API/RSS access over browser automation. Playwright remains a separate active ingestion backend for permitted public career pages and pages without a supported API/feed; its source definitions use `type: playwright`, bounded same-host pagination, explicit host allowlists and challenge detection. An API/RSS source is preferred when one exists for the same source group; this avoids scraping a portal that provides an official feed and does not disable the Playwright collector.
 
 Important source-specific handling:
 
@@ -155,17 +155,27 @@ Important source-specific handling:
 
 * **Remote OK / We Work Remotely:** source attribution and links to original listings are retained.
 
-* **Jobicy:** uses the current documented `/api/jobs` endpoint and cursor-aware pagination, with one-hour minimum polling.
+* **Jobicy:** uses the current documented `/api/jobs` endpoint and cursor-aware pagination, with `geo=apac,anywhere` so listings explicitly scoped to Asia-Pacific or worldwide are included; individual eligibility is still checked downstream.
 
 * **Remote.co:** blocked pending express written permission for aggregation/copying.
 
 * **JobsPipe:** treated as a metered/credits-based API, not as a free unlimited source.
 
-* **Adzuna, Jooble, Careerjet, Findwork, Reed and Teamtailor:** credentials are environment-backed; they remain off until terms and setup are reviewed.
+* **Adzuna:** enabled when both `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` are present. The current endpoint is the UK (`gb`) search API; it is not an Indonesia-local source. Role keywords come from the candidate profile; location eligibility is handled by the matcher rather than a literal `where=remote` location filter.
+
+* **Findwork:** enabled when `FINDWORK_API_KEY` is present and marked `owner_approved` for the owner's private personal-digest use. It sends up to four profile-derived role queries and uses `Authorization: Token ...`; verify your account's current API terms/limits. If the provider returns 401, confirm the key and auth scheme in your Findwork developer account.
+
+* **Reed:** enabled when `REED_API_KEY` is present. The API is UK-specific; it uses Basic authentication (key as username, blank password), top-level list responses, and profile-derived keyword queries. Search does not hard-code `locationName=Remote`, which could act as an overly narrow location-name filter.
+
+* **Arbeitnow:** the public API requires no token. It is enabled by default, returns up to 300 jobs per page, and is Europe-oriented; results may be sparse for Indonesia-only searches. The endpoint can be overridden by the optional GitHub Variable `ARBEITNOW_API`.
+
+* **Careerjet:** remains disabled pending owner review. It requires a publisher key, `CAREERJET_USER_IP`, and `CAREERJET_REFERER` (the originating page URL) in addition to its documented required `user_agent` request parameter. A populated key alone does not enable it.
+
+* **Jooble:** enabled when `JOOBLE_API_URL` is configured with the complete country-specific endpoint (including the API key). The Indonesia endpoint is `https://id.jooble.org/api/<KEY>`; current limits are 100 requests/day per regional key. The configured collector uses at most eight requests per run. **Teamtailor:** employer-specific only, pending a verified tenant and approved access.
 
 * **Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee, Teamtailor and Workday:** employer-specific templates only. No company slugs or targets are invented; duplicate a template per verified company.
 
-All feeds retain provider attribution, canonical posting URL, true application URL (where provided), usage policy, timestamps, country eligibility, timezone restrictions, salary period, and provenance. The default use scope is a private digest/matcher; `redistribution_allowed` is false throughout the catalog. Public API access is not blanket permission to republish postings or run a competing job board. See [the full source catalog](https://www.google.com/search?q=docs%2FSOURCE_CATALOG.md) for all 35 supplied sources, endpoint notes, disabled reasons, provider policy links, and the 8 legacy entries.
+All feeds retain provider attribution, canonical posting URL, true application URL (where provided), usage policy, timestamps, country eligibility, timezone restrictions, salary period, and provenance. The default use scope is a private digest/matcher; `redistribution_allowed` is false throughout the catalog. Public API access is not blanket permission to republish postings or run a competing job board. See [the source catalog](docs/SOURCE_CATALOG.md) and inspect `artifacts/source_diagnostics.json` after each run for ready/failed/empty/skipped source status, missing environment-variable names, query terms, and per-provider job counts.
 
 Inspect and debug the registry without scraping any site:
 
@@ -227,7 +237,7 @@ ooccupy-data-engine/
 │   │   └── neon-functions.test.ts
 │   └── tsconfig.json
 ├── notebooks/
-│   ├── ooccupy_agentic.ipynb   # Self-hosted Ollama server (GPU/CPU/auto + anti-OOM)
+│   ├── ooccupy_agentic_vllm.ipynb   # Self-hosted VLLM agentic server (GPU/CPU/auto + anti-OOM)
 │   ├── README.md               # Step-by-step notebook guide & troubleshooting
 │   └── scheduling/
 │       ├── INSTRUCTION.md
@@ -435,7 +445,7 @@ The assistant and `jobapply` / `agentic` workflows can use one or more configure
 
 * OpenRouter (default model `openai/gpt-4o-mini`)
 
-* Google Gemini (workflow default `gemini-3.5-flash-lite`)
+* Google Gemini (workflow default `gemini-3.8-flash`)
 
 * xAI Grok
 
@@ -443,9 +453,9 @@ The assistant and `jobapply` / `agentic` workflows can use one or more configure
 
 * User-hosted OpenAI-compatible / Ollama endpoints such as Colab or Kaggle gateways (`qwen2.5:7b-instruct` default in CI, configurable down to `1.5b` / `3b` for free CPU mode)
 
-Configure provider secrets in the Neon Function environment (and optionally in GitHub Actions if running `jobapply` or the `agentic` Ollama step in CI). `AI_PROVIDER_ORDER` controls ordering in the Neon Function. Provider failures are recorded without persisting prompt bodies or provider response bodies; repeated failures open a temporary provider circuit, and the next provider in the order is attempted. Timeout is bounded between 5 and 120 seconds.
+Configure provider secrets in the Neon Function environment (and optionally in GitHub Actions if running `jobapply` or the `agentic` Ollama step in CI). `AI_PROVIDER_ORDER` controls ordering in the Neon Function. The Python `jobapply` / `agentic` packages use their own provider-order setting in `configuration.ini`. Provider failures are recorded without persisting prompt bodies or provider response bodies; repeated failures open a temporary provider circuit, and the next provider in the order is attempted. Timeout is bounded between 5 and 120 seconds.
 
-**Data processing disclosure:** resume text, structured candidate profile fields, confirmed non-sensitive facts, job posting text, and relevant application-field labels may be sent to the AI provider that is selected for that operation. That data is processed under the terms and retention policies of the provider account you configure. Review those terms before enabling a provider. API keys, raw Authorization headers, and the applier key are not included in prompts or logs. Do not store secrets or sensitive identity data in candidate facts.
+**Data processing disclosure:** resume text, structured candidate profile fields, confirmed non-sensitive facts, job posting text, and relevant application-field labels may be sent to the AI provider that is selected for that operation. That data is processed under the terms and retention policies of the provider account you configure. Google Gemini Free Tier prompts may be used to improve Google products; avoid sending unnecessary identifiers or sensitive material and prefer private vLLM when possible. Review those terms before enabling a provider. API keys, raw Authorization headers, and the applier key are not included in prompts or logs. Do not store secrets or sensitive identity data in candidate facts.
 
 Safety boundaries implemented across the assistant, `jobapply`, and `agentic`:
 
@@ -620,7 +630,7 @@ AI_PROVIDER_ORDER=openrouter,gemini,grok,cloudflare
 OPENROUTER_API_KEY=
 OPENROUTER_MODEL=openai/gpt-4o-mini
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-3.5-flash-lite
+GEMINI_MODEL=gemini-3.8-flash
 XAI_API_KEY=
 XAI_MODEL=grok-3-mini
 CLOUDFLARE_ACCOUNT_ID=
@@ -671,12 +681,14 @@ Configure these in **GitHub → Settings → Secrets and variables → Actions**
 | `TELEGRAM_BOT_TOKEN` | Optional | Notifications | Telegram Bot API token for digest notifications (paired with `TELEGRAM_CHAT_ID`). | 
 | `TELEGRAM_CHAT_ID` | Optional | Notifications | Target Telegram chat/user ID receiving top-role digest alerts. | 
 | `AUTHENTICJOBS_API_KEY` | Optional | Job Source (legacy) | Credential for legacy Authentic Jobs connector. | 
-| `ADZUNA_APP_ID` | Optional | Job Source (gated) | Adzuna application ID; source stays inactive until enabled and terms-verified in `config/sources.yaml`. | 
-| `ADZUNA_APP_KEY` | Optional | Job Source (gated) | Adzuna API key paired with `ADZUNA_APP_ID`. | 
-| `JOOBLE_API_URL` | Optional | Job Source (gated) | Full country-specific Jooble endpoint URL containing your embedded API key (store strictly as a Secret). | 
-| `CAREERJET_API_KEY` | Optional | Job Source (gated) | Careerjet publisher API key (paired with `CAREERJET_USER_IP` variable). | 
-| `FINDWORK_API_KEY` | Optional | Job Source (gated) | Credential for Findwork connector (remains gated until API review). | 
-| `REED_API_KEY` | Optional | Job Source (gated) | Credential for Reed API connector (remains gated until terms review). | 
+| `ADZUNA_APP_ID` | Required for Adzuna | Job Source | Adzuna application ID for the configured UK search endpoint. | 
+| `ADZUNA_APP_KEY` | Required for Adzuna | Job Source | Adzuna API key paired with `ADZUNA_APP_ID`. | 
+| `JOOBLE_API_URL` | Required to activate Jooble | Job Source | Full country-specific endpoint containing the Jooble API key, e.g. `https://id.jooble.org/api/<KEY>`; store the complete URL as a GitHub Secret. The collector uses at most eight requests per run and never logs the URL. | 
+| `CAREERJET_API_KEY` | Optional (disabled) | Job Source | Careerjet publisher API key; source remains disabled pending terms review and a valid `CAREERJET_REFERER`. | 
+| `ARBEITNOW_API` | Optional Variable | Job Source | Override for the public Arbeitnow JSON endpoint; defaults to its published job-board API URL. |
+| `FINDWORK_LINK` | Optional Variable | Job Source | Override for the Findwork jobs endpoint; defaults to `https://findwork.dev/api/jobs/`. |
+| `FINDWORK_API_KEY` | Optional | Job Source | Findwork API credential used by the owner-approved personal-digest connector. | 
+| `REED_API_KEY` | Required for Reed | Job Source | Reed Jobseeker API key (Basic-auth username; blank password); UK postings only. | 
 | `JOBSPIPE_API_KEY` | Optional | Job Source (metered) | Metered/credits-based JobsPipe API key; enable only after approving usage budget. | 
 | `TEAMTAILOR_API_KEY` | Optional | Job Source (ATS) | Tenant-scoped Teamtailor ATS key for a verified employer target. | 
 
@@ -688,7 +700,7 @@ Configure these in **GitHub → Settings → Secrets and variables → Actions**
 | `LOG_LEVEL` | `INFO` | Logging | Controls structured log verbosity across pipeline, `jobapply`, and `agentic` (`DEBUG`, `INFO`, `WARNING`, `ERROR`). | 
 | `AI_PROVIDER_ORDER` | unset | Neon Function AI | Comma-separated fallback order for Neon Function AI calls (e.g., `openrouter,gemini,grok,cloudflare`). | 
 | `OPENROUTER_MODEL` | unset (config default) | AI Provider | Overrides the OpenRouter model name (e.g., `openai/gpt-4o-mini`). | 
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | AI Provider | Overrides the Google Gemini model used in `jobapply` and Neon Function. | 
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Python jobapply / agentic | Overrides Gemini for the Python `jobapply` and `agentic` packages. Neon Functions has separate provider configuration; this variable does not change its deployed model. | 
 | `XAI_MODEL` | unset | AI Provider | Overrides the xAI Grok model name (e.g., `grok-3-mini`). | 
 | `CLOUDFLARE_ACCOUNT_ID` | unset | AI Provider | Cloudflare account ID required when using Cloudflare Workers AI. | 
 | `CLOUDFLARE_MODEL` | unset | AI Provider | Cloudflare Workers AI model ID (e.g., `@cf/meta/llama-3.1-8b-instruct`). | 
@@ -705,9 +717,10 @@ Configure these in **GitHub → Settings → Secrets and variables → Actions**
 | `DIGEST_AI_LIMIT` | unset | Neon Function AI | Maximum number of jobs receiving AI reranking during `POST /assistant/digest`. | 
 | `DIGEST_AI_CONCURRENCY` | unset | Neon Function AI | Number of parallel AI calls allowed while building a digest. | 
 | `FRONTEND_URL` | unset | Neon Function CORS | Exact single trusted browser origin allowed to call the private assistant API. | 
-| `CAREERJET_USER_IP` | unset | Job Source (gated) | Client IP string required by the Careerjet API alongside `CAREERJET_API_KEY`. | 
+| `CAREERJET_USER_IP` | unset | Job Source (disabled) | User IP required by Careerjet; workflow reads Secret first, then Variable. |
+| `CAREERJET_REFERER` | unset | Job Source (disabled) | Exact originating-page URL sent in Careerjet's required `Referer` header; set as a GitHub Variable only after reviewing the publisher API terms. | 
 
-> **Note:** Setting credentials alone does **not** activate gated job sources; `enabled: true` and `policy_status: verified` must also be updated in `config/sources.yaml`. Likewise, the optional Ollama Agentic CI step runs automatically only when at least one of `OLLAMA_BASE_URL`, `COLAB_API_URL`, or `KAGGLE_API_URL` is non-empty.
+> **Note:** Setting credentials alone does **not** activate gated job sources; `enabled: true` and `policy_status: verified` or the explicit owner-approval state `owner_approved` must also be present in `config/sources.yaml`. `owner_approved` records the repository owner's decision; it is not a provider endorsement or a substitute for reading the provider's terms. The agentic CI step runs for each digest: it uses the authenticated vLLM notebook gateway when configured, falls back to Gemini/OpenRouter after a local failure, and runs cloud-only when no notebook URL is present. If neither a local endpoint nor a cloud provider key is configured, it reports a clear skip.
 
 ### 10.3 Colab / Kaggle Notebook Secrets (Separate from GitHub)
 
@@ -717,7 +730,7 @@ Add these inside **Colab → Secrets (Key icon)** or **Kaggle → Add-ons → Se
 | ----- | ----- | ----- | 
 | `GMAIL_APP_PASSWORD` | Recommended | 16-character Gmail App Password for error, OOM, and session-duration alert emails (do **not** use your regular Gmail password). | 
 | `AGENTIC_ALERT_EMAIL` | Optional | Recipient email for notebook alerts (defaults to `aryanto.dandan@gmail.com`). | 
-| `NGROK_AUTHTOKEN` | Optional | Enables automatic tunnel failover from Cloudflare (`trycloudflare.com`) to `ngrok` if Cloudflare is unavailable. | 
+| `NGROK_AUTHTOKEN` | Optional | Enables the preferred ngrok tunnel. The notebook failover order is ngrok → zrok → Cloudflare Quick Tunnel. | 
 | `OLLAMA_API_KEY` | Optional | Protects your notebook's tunnel endpoint with a shared key matching GitHub's `OLLAMA_API_KEY` / `COLAB_API_KEY` / `KAGGLE_API_KEY`. | 
 
 ### 10.4 First production smoke test
