@@ -35,14 +35,16 @@ def build_search_plan(
 
     anchor = profile.anchor_skill.strip()
     preferences = profile.preferences or dict()
-    for title in profile.target_titles[:5]:
+    for existing in profile.search_terms:
+        add(existing, "candidate-provided discovery term", 110)
+    for title in profile.target_titles[:10]:
         if anchor:
             add(f'"{title}" "{anchor}" remote', "target title + anchor skill + remote", 100)
         else:
             add(f'"{title}" remote', "target title + remote", 90)
     for existing in preferences.get("search_terms", list()) if isinstance(preferences.get("search_terms"), list) else list():
         if isinstance(existing, str):
-            add(existing, "candidate-provided search term", 80)
+            add(existing, "candidate-provided preference search term", 80)
     for skill in profile.primary_skills[:4]:
         if anchor and skill.casefold() != anchor.casefold():
             add(f'"{anchor}" "{skill}"', "anchor skill + primary skill", 70)
