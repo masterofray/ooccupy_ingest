@@ -703,6 +703,50 @@ def write_agent_outputs(
     }
 
 
+
+class AgentChatBackend:
+    """Use the local vLLM/Ollama-compatible gateway, then cloud providers on failure.
+
+    Local gateway failure is sticky for the rest of the run so each job does not
+    repeatedly wait for the same unavailable endpoint. Cloud provider failover is
+    delegated to CoverLetterGenerator, which already disables fatal providers.
+    """
+
+    def __init__(self, primary: Any | None, cloud_generator: Any | None) -> None:
+        self.primary = primary
+        self.cloud_generator = cloud_generator
+        self.active_endpoint = getattr(primary, "active_endpoint", "") if primary else "cloud-provider-failover"
+        self.active_model = getattr(primary, "active_model", "") if primary else (
+            "/".join(cloud_generator.providers) if cloud_generator else "unavailable"
+        )
+        self.primary_disabled_reason = ""
+
+    async def chat(self, system: str, user: str, **kwargs: Any) -> str:
+        if self.primary is not None:
+            try:
+                content = await self.primary.chat(system, user, **kwargs)
+                self.active_endpoint = getattr(self.primary, "active_endpoint", self.active_endpoint)
+                self.active_model = getattr(self.primary, "active_model", self.active_model)
+                return content
+            except OllamaAllEndpointsFailedError as exc:
+                self.primary_disabled_reason = str(exc)[:180]
+                self.primary = None
+                logger.warning(
+                    "Local vLLM/Ollama-compatible gateway failed; switching to configured cloud providers for the rest of this run."
+                )
+
+        if self.cloud_generator is not None:
+            cloud_system = system
+            if kwargs.get("json_mode"):
+                cloud_system += "\n\nOutput contract: return one valid JSON object only. Do not use Markdown fences or prose outside the JSON object."
+            result = await self.cloud_generator.generate(user, system_prompt=cloud_system)
+            self.active_endpoint = result.provider
+            self.active_model = f"{result.provider}/{result.model}"
+            return result.content
+
+        detail = self.primary_disabled_reason or "no configured cloud provider is available"
+        raise OllamaAllEndpointsFailedError(detail)
+
 async def run_agent_pipeline(
     digest: Mapping[str, Any],
     app_config: ApplicationConfig,
@@ -712,7 +756,7 @@ async def run_agent_pipeline(
     generate_cover_letters: bool = True,
     wait_for_api: bool = True,
 ) -> dict[str, Any]:
-    """Wait for Colab/Kaggle Ollama API -> run agentic evaluation -> write kits."""
+    """Wait for the Colab/Kaggle vLLM-compatible gateway, fail over to cloud, and write kits."""
     notifier = EmailNotifier(
         to_email=agent_config.alert_email,
         smtp_host=agent_config.smtp_host,
@@ -721,51 +765,43 @@ async def run_agent_pipeline(
     )
 
     async with OllamaClient(agent_config, notifier=notifier) as client:
-        if wait_for_api:
-            ok, detail = await client.wait_for_ready()
+        # A missing/disabled notebook endpoint must not block cloud-only runs.
+        # This is important for GitHub Actions runs that have Gemini/OpenRouter
+        # credentials but no active Colab/Kaggle tunnel.
+        if agent_config.enabled and client.endpoints:
+            if wait_for_api:
+                ok, detail = await client.wait_for_ready()
+            else:
+                ok, detail = await client.health_check()
         else:
-            ok, detail = await client.health_check()
+            ok, detail = False, "local_gateway_not_configured_or_disabled"
 
-        chat_backend: Any = client
+        # Build cloud fallback even when the local gateway is healthy. This allows
+        # a transient disconnect halfway through evaluation to fail over immediately.
+        from ..jobapply.coverletter import make_generator
+
+        cloud_order = tuple(name for name in app_config.provider_order if name.casefold() != "ollama")
+        generator = make_generator(
+            openrouter_api_key=app_config.openrouter_api_key,
+            gemini_api_key=app_config.gemini_api_key,
+            openrouter_model=app_config.openrouter_model,
+            gemini_model=app_config.gemini_model,
+            xai_api_key=app_config.xai_api_key,
+            xai_model=app_config.xai_model,
+            provider_order=cloud_order,
+            database=None,
+        )
+        primary = client if ok else None
         if not ok:
-            # Ollama is optional in remote runners. Fall back to the same configured
-            # cloud provider chain used by cover-letter generation; the job page still
-            # cannot choose endpoints, tools, URLs, or browser actions.
-            logger.warning("Ollama agent offline (%s); trying configured cloud providers.", detail)
-            from ..jobapply.coverletter import make_generator
-
-            cloud_order = tuple(name for name in app_config.provider_order if name.casefold() != "ollama")
-            generator = make_generator(
-                openrouter_api_key=app_config.openrouter_api_key,
-                gemini_api_key=app_config.gemini_api_key,
-                openrouter_model=app_config.openrouter_model,
-                gemini_model=app_config.gemini_model,
-                xai_api_key=app_config.xai_api_key,
-                xai_model=app_config.xai_model,
-                provider_order=cloud_order,
-                database=None,
-            )
-            if generator is None:
-                return {
-                    "status": "skipped",
-                    "reason": f"ollama_unreachable_and_no_cloud_provider_configured:{detail[:160]}",
-                    "endpoints": list(client.endpoints),
-                    "model": agent_config.model,
-                }
-
-            class _ProviderChatAdapter:
-                def __init__(self, cover_generator: Any) -> None:
-                    self.generator = cover_generator
-                    self.active_endpoint = "cloud-provider-failover"
-                    self.active_model = "/".join(cover_generator.providers)
-
-                async def chat(self, system: str, user: str, **_kwargs: Any) -> str:
-                    result = await self.generator.generate(user, system_prompt=system)
-                    self.active_endpoint = result.provider
-                    self.active_model = f"{result.provider}/{result.model}"
-                    return result.content
-
-            chat_backend = _ProviderChatAdapter(generator)
+            logger.warning("Local vLLM/Ollama-compatible gateway offline (%s); using configured cloud providers.", detail)
+        chat_backend = AgentChatBackend(primary, generator)
+        if primary is None and generator is None:
+            return {
+                "status": "skipped",
+                "reason": f"local_gateway_unreachable_and_no_cloud_provider_configured:{detail[:160]}",
+                "endpoints": list(client.endpoints),
+                "model": agent_config.model,
+            }
 
         (_, _, _, _, _, _, _extract_items, _, _) = _load_jobapply_helpers()
         raw_items = list(_extract_items(digest))[: agent_config.max_jobs_per_run]
