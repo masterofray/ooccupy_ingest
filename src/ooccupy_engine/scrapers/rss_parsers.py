@@ -14,12 +14,16 @@ __status__     = "Development"
 __created__    = "2026-11-24"
 __modified__   = "2026-12-01"
 
-import feedparser
+try:
+    import feedparser
+except ImportError:  # JSON-only pipelines should not fail to import without this optional parser.
+    feedparser = None  # type: ignore[assignment]
 from datetime        import UTC
 from typing          import Any
 from collections.abc import Mapping
 from urllib.parse    import urljoin
 from email.utils     import parsedate_to_datetime
+from xml.etree import ElementTree
 from ..core          import RawJob
 from ..utils         import clean_html
 from ..configs       import logger, SourceConfig
@@ -67,16 +71,67 @@ def _extract_company_from_title(title: str) -> str | None:
         return None
 
 
+def _stdlib_rss_entries(content: bytes) -> tuple[list[dict[str, Any]], bool]:
+    """Small RSS/Atom fallback used when the optional feedparser wheel is absent."""
+    try:
+        root = ElementTree.fromstring(content)
+    except ElementTree.ParseError:
+        return [], True
+
+    def child_text(node: ElementTree.Element, *names: str) -> str | None:
+        for child in list(node):
+            local = child.tag.rsplit("}", 1)[-1].split(":")[-1].casefold()
+            if local in names and child.text and child.text.strip():
+                return child.text.strip()
+        return None
+
+    entries: list[dict[str, Any]] = []
+    for node in root.iter():
+        local = node.tag.rsplit("}", 1)[-1].split(":")[-1].casefold()
+        if local not in {"item", "entry"}:
+            continue
+        link = None
+        for child in list(node):
+            child_name = child.tag.rsplit("}", 1)[-1].split(":")[-1].casefold()
+            if child_name == "link":
+                link = child.attrib.get("href") or (child.text.strip() if child.text else None)
+                if link:
+                    break
+        tags = []
+        for child in list(node):
+            if child.tag.rsplit("}", 1)[-1].split(":")[-1].casefold() == "category":
+                term = child.attrib.get("term") or child.text
+                if term:
+                    tags.append({"term": term.strip()})
+        description = child_text(node, "summary", "description", "encoded", "content")
+        author = child_text(node, "author", "creator")
+        entries.append({
+            "title": child_text(node, "title"),
+            "link": link,
+            "summary": description,
+            "description": description,
+            "published": child_text(node, "published", "pubdate", "date"),
+            "updated": child_text(node, "updated"),
+            "author": author,
+            "dc_creator": author,
+            "tags": tags,
+        })
+    return entries, False
+
+
 def parse_rss(content: bytes, source: SourceConfig) -> list[RawJob]:
     """Parse RSS 2.0, Atom 1.0, RSS 1.0 and supported feedparser extensions."""
     logger.debug("parse_rss start source=%s bytes=%d", source.name, len(content or b""))
     try:
-        if feedparser is None:
-            raise RuntimeError("RSS scraping requires the feedparser dependency")
-        feed               = feedparser.parse(content)
+        if feedparser is not None:
+            feed = feedparser.parse(content)
+            entries = list(feed.entries)
+            malformed = bool(getattr(feed, "bozo", False))
+        else:
+            entries, malformed = _stdlib_rss_entries(content)
         jobs: list[RawJob] = list()
 
-        for entry in feed.entries:
+        for entry in entries:
             try:
                 title = _string(entry.get("title"))
                 url   = _string(entry.get("link"))
@@ -113,7 +168,7 @@ def parse_rss(content: bytes, source: SourceConfig) -> list[RawJob]:
                 logger.debug("parse_rss skipped one entry for %s: %s", source.name, exc)
                 continue
 
-        if getattr(feed, "bozo", False):
+        if malformed:
             logger.warning("Feed parser reported malformed XML", extra = {"source": source.name})
         logger.debug("parse_rss done source=%s items=%d", source.name, len(jobs))
         return jobs
