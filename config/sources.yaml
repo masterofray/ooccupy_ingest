@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=./sources.schema.json
 # OOccupy source catalog. This is a declarative connector registry, not a blanket
 # declaration that every provider permits redistribution. policy_status gates runs.
-# Only verified official endpoints with reviewed personal-digest use are enabled.
+# Active entries use verified official endpoints or an explicit owner_approved decision.
 # See docs/SOURCE_CATALOG.md before changing a policy gate or enabling a connector.
 
 version: 2
@@ -56,20 +56,26 @@ sources:
     type: json
     source_group: himalayas
     adapter: himalayas
-    url: https://himalayas.app/jobs/api
+    url: https://himalayas.app/jobs/api/search
     params:
-      limit: 20
+      country: ID
+      sort: recent
+      ai_training: hide
+    profile_query:
+      target: params
+      param: q
+      max_queries: 4
     pagination:
-      mode: cursor
-      cursor_param: cursor
-      next_cursor_path: nextCursor
-      page_size_param: limit
+      mode: page
+      page_param: page
+      start_page: 1
       page_size: 20
-      max_pages: 5
+      max_pages: 2
+      stop_on_short_page: false
     enabled: true
-    rate_limit_sec: 1.0
-    poll_interval_sec: 86400
-    max_requests_per_day: 5
+    rate_limit_sec: 2.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 32
     category: remote_job_board
     remote_scope: worldwide_and_country_restricted
     attribution_name: Himalayas
@@ -79,6 +85,7 @@ sources:
     policy_status: verified
     usage_scope: personal_digest
     redistribution_allowed: false
+    disabled_reason: null
 
   - name: weworkremotely-all
     type: rss
@@ -98,6 +105,44 @@ sources:
     usage_scope: personal_digest
     redistribution_allowed: false
 
+  - name: devremotely-worldwide-technical
+    type: rss
+    source_group: devremotely
+    url: https://devremotely.com/feed/jobs.xml?location=Worldwide&skill=aiml,data,python&level=senior&limit=100
+    enabled: true
+    rate_limit_sec: 2.0
+    poll_interval_sec: 3600
+    max_requests_per_day: 24
+    category: remote_job_board
+    remote_scope: worldwide
+    attribution_name: Dev Remotely
+    attribution_url: https://devremotely.com/feeds
+    attribution_required: true
+    policy_url: https://devremotely.com/feeds
+    policy_status: verified
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: null
+
+  - name: remoteyeah-all
+    type: rss
+    source_group: remoteyeah
+    url: https://remoteyeah.com/rss.xml
+    enabled: true
+    rate_limit_sec: 5.0
+    poll_interval_sec: 21600
+    max_requests_per_day: 4
+    category: remote_job_board
+    remote_scope: remote_first
+    attribution_name: RemoteYeah
+    attribution_url: https://remoteyeah.com
+    attribution_required: true
+    policy_url: https://remoteyeah.com/rss-feeds
+    policy_status: owner_approved
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    disabled_reason: Owner-approved personal RSS consumption; retain source attribution and original listing URLs.
+
   - name: jobicy-api
     type: json
     source_group: jobicy
@@ -105,16 +150,24 @@ sources:
     url: https://jobicy.com/api/jobs
     params:
       count: 100
+      geo: apac,anywhere
+      order: newest
+    profile_query:
+      target: params
+      param: tag
+      max_queries: 4
+      combine_terms: true
+      delimiter: ","
     pagination:
       mode: cursor
       cursor_param: cursor
       next_cursor_path: nextCursor
       page_size_param: count
       page_size: 100
-      max_pages: 4
+      max_pages: 3
     enabled: true
-    rate_limit_sec: 1.0
-    poll_interval_sec: 3600
+    rate_limit_sec: 1.5
+    poll_interval_sec: 21600
     max_requests_per_day: 24
     category: remote_job_board
     remote_scope: geo_filtered_remote
@@ -125,6 +178,7 @@ sources:
     policy_status: verified
     usage_scope: personal_digest
     redistribution_allowed: false
+    disabled_reason: null
 
   - name: jobicy-rss
     type: rss
@@ -150,16 +204,16 @@ sources:
     source_group: arbeitnow
     adapter: arbeitnow
     url: https://www.arbeitnow.com/api/job-board-api
-    params:
-      size: 100
+    url_env: ARBEITNOW_API
     response_path: data
     pagination:
       mode: page
       page_param: page
+      page_size_param: per_page
       start_page: 1
-      page_size: 100
+      page_size: 300
       max_pages: 3
-    enabled: false
+    enabled: true
     rate_limit_sec: 2.0
     poll_interval_sec: 3600
     max_requests_per_day: 24
@@ -168,11 +222,11 @@ sources:
     attribution_name: Arbeitnow
     attribution_url: https://www.arbeitnow.com
     attribution_required: true
-    policy_url: https://www.arbeitnow.com/api
-    policy_status: review_required
+    policy_url: https://www.arbeitnow.com/blog/job-board-api
+    policy_status: verified
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: Endpoint is listed in community integrations; verify provider terms and response schema before enabling.
+    disabled_reason: null
 
   - name: workingnomads
     type: json
@@ -320,7 +374,7 @@ sources:
       start_page: 0
       page_size: 100
       max_pages: 3
-    enabled: false
+    enabled: true
     rate_limit_sec: 2.0
     poll_interval_sec: 86400
     max_requests_per_day: 3
@@ -330,10 +384,10 @@ sources:
     attribution_url: https://news.ycombinator.com
     attribution_required: true
     policy_url: https://hn.algolia.com/api
-    policy_status: review_required
+    policy_status: owner_approved
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: API is official Algolia-powered search, but the custom comment-to-job parser is heuristic and needs a quality review before enabling.
+    disabled_reason: Owner-approved for a personal digest only; the parser remains heuristic and results must be reviewed before applying.
 
   - name: aidevjobs
     type: rss
@@ -364,73 +418,101 @@ sources:
     params:
       app_id: ${ADZUNA_APP_ID}
       results_per_page: 50
-      what: data scientist OR machine learning OR data engineer
-      where: remote
+    profile_query:
+      target: params
+      param: what
+      max_queries: 4
     requires_env: ADZUNA_APP_ID
     auth:
       kind: query
       env: ADZUNA_APP_KEY
       query_param: app_key
-    enabled: false
+    enabled: true
     rate_limit_sec: 3.0
     poll_interval_sec: 3600
-    max_requests_per_day: 250
+    max_requests_per_day: 24
     category: international_aggregator
     remote_scope: mixed_remote_onsite
     country_codes: [GB]
     attribution_name: Adzuna
     attribution_url: https://www.adzuna.com
     attribution_required: true
-    policy_url: https://developer.adzuna.com/overview
-    policy_status: review_required
+    policy_url: https://developer.adzuna.com/docs/terms_of_service
+    policy_status: verified
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: API credentials and current attribution/license terms must be confirmed; country-specific URL needs configuring.
+    disabled_reason: null
 
   - name: jooble
     type: json
     source_group: jooble
     adapter: jooble
-    url: https://jooble.org/api/disabled-key-placeholder
+    # Set JOOBLE_API_URL to the complete regional URL, e.g. https://id.jooble.org/api/<key>.
+    url: https://id.jooble.org/api/not-configured
     url_env: JOOBLE_API_URL
     requires_env: JOOBLE_API_URL
     method: POST
+    profile_query:
+      target: body
+      param: keywords
+      prefix: "remote "
+      max_queries: 4
     body:
-      keywords: data scientist machine learning data engineer
+      keywords: remote data scientist
       location: Indonesia
       page: 1
       ResultOnPage: 50
-    enabled: false
+      companysearch: false
+    pagination:
+      mode: page
+      target: body
+      page_param: page
+      start_page: 1
+      page_size: 50
+      max_pages: 2
+    enabled: true
     rate_limit_sec: 3.0
     poll_interval_sec: 21600
     max_requests_per_day: 100
     category: international_aggregator
     remote_scope: mixed_remote_onsite
+    country_codes: [ID]
     attribution_name: Jooble
     attribution_url: https://jooble.org
     attribution_required: true
-    policy_url: https://jooblehelpcenter.freshdesk.com/en/support/solutions/articles/60001448238-rest-api-documentation
-    policy_status: review_required
+    policy_url: https://help.jooble.org/en/support/solutions/articles/60001448238
+    policy_status: owner_approved
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: API key is embedded in the regional endpoint URL; define JOOBLE_API_URL per country and confirm the applicable regional license.
+    disabled_reason: Owner-approved use of the regional API key. The endpoint must match the country-specific key.
 
   - name: careerjet
     type: json
     source_group: careerjet
     adapter: careerjet
     url: https://search.api.careerjet.net/v4/query
+    headers:
+      Referer: ${CAREERJET_REFERER}
     params:
       locale_code: en_ID
-      keywords: data scientist machine learning data engineer
       page_size: 50
       sort: date
       user_agent: OOccupyDataEngine/2.2
       user_ip: ${CAREERJET_USER_IP}
-    requires_env_all: [CAREERJET_USER_IP]
+    profile_query:
+      target: params
+      param: keywords
+      max_queries: 4
+    requires_env_all: [CAREERJET_USER_IP, CAREERJET_REFERER]
     auth:
       kind: basic_key
       env: CAREERJET_API_KEY
+    pagination:
+      mode: page
+      page_param: page
+      start_page: 1
+      page_size: 50
+      max_pages: 1
     enabled: false
     rate_limit_sec: 5.0
     poll_interval_sec: 21600
@@ -445,34 +527,44 @@ sources:
     policy_status: review_required
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: Requires a publisher account/API key and request fields user_ip/user_agent; confirm attribution and commercial terms.
+    disabled_reason: Requires publisher account/API key, user_ip/user_agent parameters and the originating-page Referer header; confirm account terms before enabling.
 
   - name: findwork
     type: json
     source_group: findwork
     adapter: findwork
     url: https://findwork.dev/api/jobs/
-    params:
-      search: data scientist
+    url_env: FINDWORK_LINK
+    profile_query:
+      target: params
+      param: search
+      max_queries: 4
+    pagination:
+      mode: page
+      page_param: page
+      start_page: 1
+      page_size: 10
+      max_pages: 3
     auth:
       kind: header
       env: FINDWORK_API_KEY
       header: Authorization
-      prefix: "Bearer "
+      prefix: "Token "
     requires_env: FINDWORK_API_KEY
-    enabled: false
+    enabled: true
     rate_limit_sec: 5.0
     poll_interval_sec: 21600
+    max_requests_per_day: 24
     category: international_aggregator
     remote_scope: mixed_remote_onsite
     attribution_name: Findwork
     attribution_url: https://findwork.dev
     attribution_required: true
     policy_url: https://findwork.dev/developers/
-    policy_status: review_required
+    policy_status: owner_approved
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: Confirm current API endpoint, token format, and data-use terms; endpoint is not verified here.
+    disabled_reason: Owner-approved use with the user's API key; verify account-specific limits and terms. Keep attribution and do not redistribute listings.
 
   - name: themuse
     type: json
@@ -507,22 +599,32 @@ sources:
     requires_env: REED_API_KEY
     params:
       resultsToTake: 100
-      keywords: data scientist OR machine learning
-      locationName: Remote
-    enabled: false
+    profile_query:
+      target: params
+      param: keywords
+      max_queries: 4
+    pagination:
+      mode: offset
+      offset_param: resultsToSkip
+      start_offset: 0
+      page_size_param: resultsToTake
+      page_size: 100
+      max_pages: 3
+    enabled: true
     rate_limit_sec: 5.0
     poll_interval_sec: 21600
+    max_requests_per_day: 24
     category: international_aggregator
     remote_scope: mixed_remote_onsite
     country_codes: [GB]
     attribution_name: Reed
     attribution_url: https://www.reed.co.uk
     attribution_required: true
-    policy_url: https://www.reed.co.uk/developers
-    policy_status: review_required
+    policy_url: https://www.reed.co.uk/developers/jobseeker
+    policy_status: verified
     usage_scope: personal_digest
     redistribution_allowed: false
-    disabled_reason: Requires an API key and terms review; country scope is UK-centric.
+    disabled_reason: null
 
   - name: jobspipe
     type: json
