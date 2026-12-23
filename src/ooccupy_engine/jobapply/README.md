@@ -43,7 +43,7 @@ export DATABASE_URL="postgresql://user:password@host/dbname"
 # At least one AI option if you want cover letters
 export OPENROUTER_API_KEY="sk-or-..."
 export GEMINI_API_KEY="AIza..."
-export GEMINI_MODEL="gemini-3.5-flash-lite"
+export GEMINI_MODEL="gemini-3.8-flash"
 export XAI_API_KEY="<set-in-secret-store>"  # optional Grok fallback
 export XAI_MODEL="grok-4.7"
 
@@ -205,7 +205,7 @@ After running `plan`, look inside `artifacts/jobapply/`:
 | What You See | Why It Happened | How to Fix It |
 |---|---|---|
 | `invalid DSN: scheme is expected to be either "postgresql" or "postgres", got 'https'` | `DATABASE_URL` was accidentally set to `NEON_INGEST_URL` (an HTTPS web address) instead of your Postgres URI. | Set `DATABASE_URL` in GitHub Secrets to your real `postgresql://...` string. |
-| `404 NOT_FOUND: models/gemini-2.5-flash is no longer available` | Your GitHub Variable `GEMINI_MODEL` is overriding the default with an older retired model. | Set `GEMINI_MODEL` to `gemini-3.5-flash-lite` (or delete the variable to use `configuration.ini`). |
+| `404 NOT_FOUND: models/gemini-2.5-flash is no longer available` | Your GitHub Variable `GEMINI_MODEL` is overriding the default with an older retired model. | Set `GEMINI_MODEL` to `gemini-3.8-flash` (or delete the variable to use `configuration.ini`). |
 | `openrouter: bad_request (HTTP 404)` | The configured `OPENROUTER_MODEL` name is invalid or unavailable. | Update `OPENROUTER_MODEL` in GitHub Variables to an active OpenRouter model ID. |
 | `target_titles: []` or random jobs like Sales/Accounting appear | Your `candidate_profile.yaml` was not loaded (wrong path or missing `--profile`). | Always pass `--profile config/candidate_profile.yaml` and verify `JOBAPPLY_PROFILE` points to an existing file. |
 | `match_score: 0` on every job in `digest.json` | The upstream scraper ran without loading your candidate profile (`profile_available: false`). | Check the scraper step so it reads `config/candidate_profile.yaml`, or use `jobapply agent` to re-score jobs with Ollama. |
