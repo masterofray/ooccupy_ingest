@@ -269,3 +269,41 @@ def test_jobicy_parser_normalizes_indonesia_apac_and_country_restrictions() -> N
     assert rows[1].raw_meta["candidate_country_codes"] == ["US"]
     assert rows[1].raw_meta["worldwide_eligibility"] is False
     assert rows[2].raw_meta["worldwide_eligibility"] is True
+
+
+def test_validate_sources_allows_optional_url_env_with_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ooccupy_engine.source_admin import _validate_sources
+
+    monkeypatch.delenv("ARBEITNOW_API", raising=False)
+    monkeypatch.delenv("FINDWORK_LINK", raising=False)
+    monkeypatch.setenv("FINDWORK_API_KEY", "test-findwork-key")
+
+    sources, _ = load_registry(Path("config/sources.yaml"))
+    assert _validate_sources(sources) == []
+
+    monkeypatch.delenv("REQUIRED_URL_ENV", raising=False)
+    required_missing = SourceConfig(
+        name="required-url",
+        type="json",
+        url="https://api.example.test/jobs",
+        url_env="REQUIRED_URL_ENV",
+        requires_env="REQUIRED_URL_ENV",
+        enabled=True,
+        policy_status="verified",
+    )
+    assert _validate_sources([required_missing]) == [
+        "required-url: url_env=REQUIRED_URL_ENV is unset but source is enabled"
+    ]
+
+    monkeypatch.delenv("OPTIONAL_NO_FALLBACK_ENV", raising=False)
+    no_fallback = SourceConfig(
+        name="no-fallback",
+        type="json",
+        url="",
+        url_env="OPTIONAL_NO_FALLBACK_ENV",
+        enabled=True,
+        policy_status="verified",
+    )
+    assert _validate_sources([no_fallback]) == [
+        "no-fallback: url_env=OPTIONAL_NO_FALLBACK_ENV is unset but source is enabled"
+    ]
