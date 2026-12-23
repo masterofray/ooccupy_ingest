@@ -1,0 +1,42 @@
+# Example only. Copy a source into config/sources.yaml after checking the
+# employer's terms, robots rules, and any account-specific automation policy.
+# Replace every example value. This template is intentionally not a live source.
+version: 2
+sources:
+  - name: example-company-careers
+    type: playwright
+    source_group: employer_careers
+    url: https://careers.example.com/jobs
+    enabled: false
+    rate_limit_sec: 5.0
+    poll_interval_sec: 86400
+    max_requests_per_day: 4
+    category: employer_career_site
+    remote_scope: unknown
+    attribution_name: Example Company
+    attribution_url: https://careers.example.com
+    attribution_required: true
+    policy_url: https://careers.example.com/terms
+    policy_status: review_required
+    usage_scope: personal_digest
+    redistribution_allowed: false
+    browser_config:
+      # The source URL and every pagination URL must remain on this allowlist.
+      allowed_hosts:
+        - careers.example.com
+      navigation_timeout_ms: 25000
+      max_pages: 3
+      max_scrolls: 3
+      scroll_pause_ms: 800
+      max_items: 100
+      # Prefer schema.org JobPosting JSON-LD; selectors are only a fallback.
+      # Confirm selectors against a page you are explicitly allowed to automate.
+      card_selector: "article[data-job-id]"
+      title_selector: "h2 a"
+      company_selector: ".company-name"
+      link_selector: "h2 a"
+      description_selector: ".job-description"
+      location_selector: ".job-location"
+      published_selector: "time"
+      next_page_selector: "a[rel='next']"
+      captcha_selector: "iframe[src*='captcha'], [data-sitekey], .g-recaptcha, #captcha"
