@@ -75,7 +75,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # 3. Build Windows Task Scheduler action & triggers
 # Note: wsl.exe automatically starts the distro if it is stopped or asleep!
-$WslArgs = "-d $Distro -- env COLAB_URL='$ColabUrl' bash '$ScriptPathWsl'"
+$WslArgs = "-d $Distro -- env COLAB_NOTEBOOK_FILE='ooccupy_agentic_vllm.ipynb' COLAB_URL='$ColabUrl' bash '$ScriptPathWsl'"
 $Action = New-ScheduledTaskAction -Execute "wsl.exe" -Argument $WslArgs
 
 # Trigger: start 2 minutes from now and repeat every $IntervalHours hours indefinitely
