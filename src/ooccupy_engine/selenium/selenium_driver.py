@@ -35,10 +35,11 @@ from .extractors      import (find_element_safe,
                               get_text_safe, 
                               require_element)
 from .debug_artifacts import write_debug_artifacts
-from .exceptions      import (ElementExtractionError, 
+from .exceptions      import (AccessWallError,
+                              ElementExtractionError, 
                               NavigationError, 
                               ScraperError)
-from .retry_utils     import async_retry, sync_retry
+from .retry_utils     import sync_retry
 
 class SeleniumScraper:  # (BaseScraper) -- sesuaikan dengan BaseScraper asli
     """Scrape career-page listing using explicit CSS selectors."""
@@ -48,7 +49,6 @@ class SeleniumScraper:  # (BaseScraper) -- sesuaikan dengan BaseScraper asli
 
     # ---------- public entry points ----------
 
-    @async_retry
     async def scrape(
         self,
         source: Any,  # SourceConfig
@@ -121,10 +121,23 @@ class SeleniumScraper:  # (BaseScraper) -- sesuaikan dengan BaseScraper asli
 
     # ---------- listing ----------
 
-    @sync_retry
     def _load_listing(self, driver: WebDriver, source: Any) -> None:
         try:
             driver.get(source.url)
+            try:
+                page_text = driver.find_element(By.TAG_NAME, "body").text[:30_000].casefold()
+            except Exception:
+                page_text = ""
+            wall_markers = (
+                "verify you are human", "unusual traffic", "access denied",
+                "automated queries", "temporarily blocked", "checking your browser",
+                "complete the captcha", "sign in to continue", "security verification",
+                "request blocked", "robot or human verification",
+            )
+            if any(marker in page_text for marker in wall_markers):
+                raise AccessWallError(
+                    f"{getattr(source, 'name', '?')} requires human review (access wall/CAPTCHA/login detected)"
+                )
             WebDriverWait(
                 driver, getattr(source, "wait_timeout_sec", 20)
             ).until(
@@ -132,6 +145,8 @@ class SeleniumScraper:  # (BaseScraper) -- sesuaikan dengan BaseScraper asli
                     (By.CSS_SELECTOR, source.item_selector)
                 )
             )
+        except AccessWallError:
+            raise
         except Exception as exc:
             raise NavigationError(
                 f"Could not load listing for {getattr(source, 'name', '?')!r}"
