@@ -20,28 +20,39 @@ from ..configs import logger
 from typing    import Any, Callable, TypeVar
 
 from selenium.common.exceptions import (
-    NoSuchElementException,
     StaleElementReferenceException,
     TimeoutException,
     WebDriverException)
 from tenacity import (
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
-    wait_exponential)
+    wait_random_exponential)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-_RETRYABLE_EXCEPTIONS = (
-    TimeoutException,
-    WebDriverException,
-    StaleElementReferenceException,
-    NoSuchElementException)
+def _is_transient_selenium_exception(exc: BaseException) -> bool:
+    """Retry only navigation/timeouts and known transient browser transport errors."""
+    from .exceptions import AccessWallError
+    if isinstance(exc, AccessWallError):
+        return False
+    if isinstance(exc, (TimeoutException, StaleElementReferenceException)):
+        return True
+    if isinstance(exc, WebDriverException):
+        message = str(exc).casefold()
+        return any(token in message for token in (
+            "net::err_timed_out", "net::err_connection_reset",
+            "net::err_connection_refused", "chrome not reachable",
+            "disconnected: not connected to devtools", "connection aborted",
+        ))
+    # NavigationError may wrap a Selenium TimeoutException as __cause__.
+    cause = getattr(exc, "__cause__", None)
+    return cause is not None and cause is not exc and _is_transient_selenium_exception(cause)
 
 RETRY_CONFIG = dict(
     stop    = stop_after_attempt(3),
-    wait    = wait_exponential(multiplier=1, min=2, max=10),
-    retry   = retry_if_exception_type(_RETRYABLE_EXCEPTIONS),
+    wait    = wait_random_exponential(multiplier=1, min=2, max=10),
+    retry   = retry_if_exception(_is_transient_selenium_exception),
     reraise = True)
 
 
@@ -51,8 +62,8 @@ def sync_retry(func: F) -> F:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
             return retry(**RETRY_CONFIG)(func)(*args, **kwargs)
-        except Exception:
-            logger.exception("Retry exhausted for %s", func.__name__)
+        except Exception as exc:
+            logger.warning("Retry exhausted for %s (%s)", func.__name__, type(exc).__name__)
             raise
 
     return wrapper  # type: ignore[return-value]
@@ -67,8 +78,8 @@ def async_retry(func: F) -> F:
 
         try:
             return await retry(**RETRY_CONFIG)(_run)()
-        except Exception:
-            logger.exception("Async retry exhausted for %s", func.__name__)
+        except Exception as exc:
+            logger.warning("Async retry exhausted for %s (%s)", func.__name__, type(exc).__name__)
             raise
 
     return wrapper  # type: ignore[return-value]
