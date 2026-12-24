@@ -27,6 +27,8 @@ __modified__   = "2026-12-01"
 
 import os
 import time
+import re
+from xml.etree import ElementTree
 import httpx
 import asyncio
 from typing          import Any
@@ -55,6 +57,150 @@ from .rss_parsers   import (parse_rss,
                             _rss_published, 
                             _extract_company_from_title)  # noqa: F401
 from .auth          import _auth_for_source  # noqa: F401
+from ..utils.http_retry import parse_retry_after
+
+
+class ResponseShapeError(RuntimeError):
+    """A provider returned HTTP success but not the documented feed shape."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class AccessDeniedResponseError(RuntimeError):
+    """A provider returned an access-denial HTML/body rather than a feed."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+_ADAPTER_ITEM_PATHS: dict[str, str | None] = {
+    "remotive": "jobs", "himalayas": "jobs", "jobicy": "jobs",
+    "arbeitnow": "data", "4dayweek": "data", "greenhouse": "jobs",
+    "lever": None, "ashby": "jobs", "smartrecruiters": "content",
+    "workable": None, "recruitee": "offers", "teamtailor": "data",
+    "workday": "jobPostings", "adzuna": "results", "jooble": "jobs",
+    "careerjet": "jobs", "findwork": "results", "themuse": "results",
+    "reed": None, "jobspipe": "data", "jobtech": "hits.hits",
+    "mycareersfuture": "results", "eures": "results", "authenticjobs": "listings",
+    "remoteok": None, "workingnomads": None, "nyc_opendata": None,
+}
+_ACCESS_DENIAL_BODY = re.compile(
+    r"(?i)(access denied|request blocked|invalid api key|missing api key|"
+    r"authentication required|forbidden|cloudflare ray id|captcha required)"
+)
+
+
+def _validate_json_shape(payload: Any, source: SourceConfig) -> int:
+    """Validate the expected collection container and return its row count.
+
+    A legitimate empty feed is an empty list at the expected path. Missing
+    containers, HTML/error objects, and non-object rows are schema failures.
+    """
+    path = source.response_path or _ADAPTER_ITEM_PATHS.get(source.adapter or "generic")
+    rows: Any = _lookup(payload, path) if path else payload
+    if rows is None:
+        raise ResponseShapeError(
+            f"{source.name} response is missing expected item container {path!r}"
+        )
+    if isinstance(rows, Mapping):
+        # Some APIs return one record rather than a list. Accept only objects
+        # that look like a job record, not arbitrary error/status envelopes.
+        if not any(key in rows for key in ("title", "position", "name", "job_title")):
+            raise ResponseShapeError(f"{source.name} response item container is not a job list")
+        return 1
+    if not isinstance(rows, list):
+        raise ResponseShapeError(f"{source.name} response item container is not an array")
+    if any(not isinstance(row, Mapping) for row in rows):
+        raise ResponseShapeError(f"{source.name} response contains non-object job rows")
+    return len(rows)
+
+
+def _validate_rss_shape(content: bytes, source: SourceConfig, parsed_count: int, status_code: int) -> None:
+    """Separate a valid empty feed from malformed XML or parser drift."""
+    if not content.strip():
+        if status_code == 204:
+            return
+        raise ResponseShapeError(f"{source.name} returned an empty response body", status_code)
+    try:
+        root = ElementTree.fromstring(content)
+    except ElementTree.ParseError as exc:
+        raise ResponseShapeError(f"{source.name} returned malformed RSS/Atom XML", status_code) from exc
+    root_name = root.tag.rsplit("}", 1)[-1].casefold()
+    if root_name not in {"rss", "feed", "rdf", "r:rdf"}:
+        raise ResponseShapeError(f"{source.name} returned XML that is not an RSS/Atom feed", status_code)
+    advertised_items = sum(
+        1 for node in root.iter()
+        if node.tag.rsplit("}", 1)[-1].casefold() in {"item", "entry"}
+    )
+    if advertised_items and parsed_count == 0:
+        raise ResponseShapeError(
+            f"{source.name} feed contains {advertised_items} entries but the parser extracted zero jobs; check feed schema/adapter",
+            status_code,
+        )
+
+
+def _failure_details(
+    source: SourceConfig,
+    exc: Exception,
+    *,
+    permanent_cooldown_sec: int,
+    transient_cooldown_sec: int,
+    schema_cooldown_sec: int,
+) -> tuple[str, str, int | None, int]:
+    """Return (failure class, safe diagnostic, HTTP status, circuit cooldown)."""
+    status = (
+        exc.response.status_code if isinstance(exc, httpx.HTTPStatusError)
+        else getattr(exc, "status_code", None)
+    )
+    if isinstance(exc, ResponseShapeError):
+        return (
+            "response_shape",
+            f"Provider returned an unexpected response schema: {exc}. Check the source adapter/response_path; no empty-feed result was recorded.",
+            status,
+            schema_cooldown_sec,
+        )
+    if isinstance(exc, AccessDeniedResponseError):
+        return (
+            "access_denied",
+            f"Provider returned an access-denial response: {redact_secrets(str(exc))}. No browser fallback or access-control bypass was attempted.",
+            status,
+            permanent_cooldown_sec,
+        )
+    if status in {400, 401, 403, 404, 410, 422}:
+        if source.adapter == "jooble" and status == 403:
+            diagnostic = (
+                "Jooble rejected the API request (HTTP 403). Jooble documents 403 as an invalid or missing API key. "
+                "Verify JOOBLE_API_URL contains an active key issued for the exact regional host used in the URL "
+                "(Indonesia: id.jooble.org). The key value was not inspected or logged. No retry was attempted."
+            )
+        else:
+            diagnostic = (
+                f"Provider rejected the request permanently (HTTP {status}); check endpoint, credentials, "
+                "account access, and provider policy. The request was not retried."
+            )
+        return "permanent_http", diagnostic, status, permanent_cooldown_sec
+    if status is not None:
+        retry_after = None
+        if isinstance(exc, httpx.HTTPStatusError):
+            retry_after = parse_retry_after(exc.response.headers.get("Retry-After"))
+        if retry_after is not None:
+            cooldown = min(604_800, max(transient_cooldown_sec, int(retry_after)))
+        else:
+            cooldown = transient_cooldown_sec if status in {408, 425, 429} or 500 <= status <= 599 else permanent_cooldown_sec
+        return (
+            "transient_http" if status in {408, 425, 429} or 500 <= status <= 599 else "http_error",
+            f"Provider request failed with HTTP {status} after bounded retry policy.",
+            status,
+            cooldown,
+        )
+    if isinstance(exc, httpx.TransportError):
+        return "transient_network", f"Transient network failure after bounded retries ({type(exc).__name__}).", None, transient_cooldown_sec
+    # Do not serialize exception messages from arbitrary transports: some
+    # providers put credentials in request paths or response bodies.
+    return "source_error", f"Source failed ({type(exc).__name__}); see provider configuration and sanitized diagnostics.", None, schema_cooldown_sec
 
 
 def _has_recent_key(job: RawJob, recent_keys: set[RecentKey]) -> bool:
@@ -71,9 +217,19 @@ def _has_recent_key(job: RawJob, recent_keys: set[RecentKey]) -> bool:
 class RssJsonScraper(BaseScraper):
     """Official API/RSS collection with validators, source-specific polling and pagination."""
 
-    def __init__(self, http: AsyncHttpClient) -> None:
+    def __init__(
+        self,
+        http: AsyncHttpClient,
+        *,
+        permanent_cooldown_sec: int = 21_600,
+        transient_cooldown_sec: int = 1_800,
+        schema_cooldown_sec: int = 21_600,
+    ) -> None:
         self.http        = http
         self.last_metrics: list[dict[str, Any]] = list()
+        self.permanent_cooldown_sec = max(60, int(permanent_cooldown_sec))
+        self.transient_cooldown_sec = max(0, int(transient_cooldown_sec))
+        self.schema_cooldown_sec = max(60, int(schema_cooldown_sec))
 
     async def scrape(
         self,
@@ -134,6 +290,8 @@ class RssJsonScraper(BaseScraper):
         last_modified = str(state.get("last_modified")) if state.get("last_modified") else None
         http_status: int | None = None
         pages_fetched = 0
+        not_modified = False
+        response_item_count = 0
 
         for query_index, query_value in enumerate(query_values):
             request_params_base = dict(params)
@@ -189,12 +347,14 @@ class RssJsonScraper(BaseScraper):
                     auth=auth,
                     allow_not_modified=True,
                     request_tag=source.name,
+                    retry_min_interval_sec=source.rate_limit_sec,
                 )
                 pages_fetched += 1
                 http_status = response.status_code
 
                 if response.status_code == 304:
                     logger.debug("scrape 304 not-modified source=%s", source.name)
+                    not_modified = True
                     break
                 if query_index == 0 and page_number == 0:
                     etag = response.headers.get("ETag") or etag
@@ -202,16 +362,60 @@ class RssJsonScraper(BaseScraper):
 
                 try:
                     if source.type == "rss":
+                        if response.status_code == 204:
+                            page_jobs = []
+                            response_payload = None
+                            jobs.extend(page_jobs)
+                            break
+                        stripped = response.content.lstrip()[:500].lower()
+                        if stripped and not stripped.startswith((b"<?xml", b"<rss", b"<feed", b"<rdf:rdf")):
+                            sample = stripped.decode("utf-8", errors="ignore")
+                            if _ACCESS_DENIAL_BODY.search(sample):
+                                raise AccessDeniedResponseError("provider returned an access-denial page instead of RSS", response.status_code)
+                            raise ResponseShapeError(f"{source.name} returned non-RSS content instead of XML feed", response.status_code)
                         page_jobs = parse_rss(response.content, source)
+                        _validate_rss_shape(response.content, source, len(page_jobs), response.status_code)
                         response_payload: Any = None
                     else:
-                        response_payload = response.json()
+                        if response.status_code == 204:
+                            response_item_count = 0
+                            page_jobs = []
+                            response_payload = None
+                            jobs.extend(page_jobs)
+                            break
+                        content_type = response.headers.get("Content-Type", "").casefold()
+                        body_prefix = response.content.lstrip()[:5_000].decode("utf-8", errors="ignore")
+                        looks_like_html = (
+                            "text/html" in content_type
+                            or body_prefix[:200].casefold().startswith(("<!doctype html", "<html"))
+                        )
+                        if looks_like_html:
+                            if _ACCESS_DENIAL_BODY.search(body_prefix):
+                                raise AccessDeniedResponseError(
+                                    "provider returned an access-denial page instead of JSON",
+                                    response.status_code,
+                                )
+                            raise ResponseShapeError(
+                                f"{source.name} returned HTML instead of its documented JSON payload",
+                                response.status_code,
+                            )
+                        try:
+                            response_payload = response.json()
+                        except (ValueError, UnicodeDecodeError) as exc:
+                            raise ResponseShapeError(f"{source.name} returned invalid JSON", response.status_code) from exc
+                        try:
+                            response_item_count = _validate_json_shape(response_payload, source)
+                        except ResponseShapeError as exc:
+                            raise ResponseShapeError(str(exc), response.status_code) from exc
                         page_jobs = parse_json_jobs(response_payload, source)
+                        if response_item_count and not page_jobs:
+                            raise ResponseShapeError(
+                                f"{source.name} returned {response_item_count} item(s), but the adapter parsed zero jobs",
+                                response.status_code,
+                            )
                     jobs.extend(page_jobs)
-                except Exception as exc:
-                    logger.debug("scrape page %d parse failed source=%s: %s", page_number, source.name, exc)
-                    page_jobs = []
-                    response_payload = None
+                except Exception:
+                    raise
 
                 try:
                     if mode == "cursor":
@@ -239,10 +443,12 @@ class RssJsonScraper(BaseScraper):
         try:
             metric = {
                 "source": source.name,
-                "status": "success" if jobs else "empty",
+                "status": "success" if jobs else ("success" if not_modified else "empty"),
                 "item_count": len(jobs),
                 "latency_ms": int((time.perf_counter() - started) * 1000),
                 "http_status": http_status,
+                "response_item_count": response_item_count,
+                "not_modified": not_modified,
                 "etag": etag,
                 "last_modified": last_modified,
                 "pages_fetched": pages_fetched,
@@ -288,6 +494,8 @@ class RssJsonScraper(BaseScraper):
 
         for source, result in zip(enabled, results, strict=True):
             if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
                 error_text = str(result)
                 # A few APIs (notably Jooble) place credentials in the endpoint path.
                 # Remove the active endpoint and all configured secrets before logging.
@@ -306,14 +514,32 @@ class RssJsonScraper(BaseScraper):
                     logger.debug("scrape_many redaction failed source=%s: %s", source.name, exc)
                     error = "[REDACTED_SOURCE_SECRET]"
 
-                logger.error("Source failed; other feeds continue", extra = {"source": source.name, "error": error})
-                errors.append({"source": source.name, "error": error})
+                failure_class, safe_diagnostic, http_status, cooldown = _failure_details(
+                    source,
+                    result,
+                    permanent_cooldown_sec=self.permanent_cooldown_sec,
+                    transient_cooldown_sec=self.transient_cooldown_sec,
+                    schema_cooldown_sec=self.schema_cooldown_sec,
+                )
+                # Prefer the classified diagnostic; only retain the exception
+                # excerpt for unexpected errors after redaction.
+                if failure_class == "source_error":
+                    safe_diagnostic = error
+                logger.error(
+                    "Source failed; other feeds continue",
+                    extra={"source": source.name, "failure_class": failure_class, "http_status": http_status, "error": safe_diagnostic},
+                )
+                errors.append({"source": source.name, "error": safe_diagnostic})
                 try:
                     self.last_metrics.append({
                         "source"       : source.name,
                         "status"       : "failure",
                         "item_count"   : 0,
-                        "error"        : error,
+                        "error"        : safe_diagnostic,
+                        "failure_class": failure_class,
+                        "http_status"  : http_status,
+                        "circuit_cooldown_sec": cooldown,
+                        "latency_ms"   : None,
                         "request_count": self.http.request_count(source.name),
                         "pages_fetched": 0,
                     })
