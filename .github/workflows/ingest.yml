@@ -447,6 +447,50 @@ jobs:
           else
             echo "::warning::source_diagnostics.json was not produced; source completeness could not be assessed."
           fi
+
+          if [[ -f artifacts/neon_ingest_report.json ]]; then
+            NEON_EXPECTED="$(jq -r '.job_batches_expected // 0' artifacts/neon_ingest_report.json)"
+            NEON_OK="$(jq -r '.job_batches_succeeded // 0' artifacts/neon_ingest_report.json)"
+            NEON_FAILED="$(jq -r '(.job_batch_failures // []) | length' artifacts/neon_ingest_report.json)"
+            META_EXPECTED="$(jq -r '.metadata_expected // false' artifacts/neon_ingest_report.json)"
+            META_PERSISTED="$(jq -r '.metadata_persisted // "not-required"' artifacts/neon_ingest_report.json)"
+            NEON_INSERTED="$(jq -r '.inserted // 0' artifacts/neon_ingest_report.json)"
+            NEON_RECEIVED="$(jq -r '.received // 0' artifacts/neon_ingest_report.json)"
+            {
+              echo "### Neon persistence"
+              echo "| Metric | Result |"
+              echo "|---|---:|"
+              echo "| Job batches | $NEON_OK / $NEON_EXPECTED succeeded |"
+              echo "| Failed job batches | $NEON_FAILED |"
+              echo "| Records inserted | $NEON_INSERTED |"
+              echo "| Records accepted | $NEON_RECEIVED |"
+              echo "| Source metadata expected | $META_EXPECTED |"
+              echo "| Source metadata persisted | $META_PERSISTED |"
+              if [[ "$NEON_FAILED" != "0" ]]; then
+                echo
+                echo "Failed Neon batches (HTTP status, SQLSTATE and request ID are safe diagnostics):"
+                jq -r '.job_batch_failures[]? | "- batch \(.batch // "?")/\(.batches // "?"): \(.exception_type // "unknown") HTTP \(.status_code // "n/a"), SQLSTATE \(.sqlstate // "n/a")"' artifacts/neon_ingest_report.json
+              fi
+              if [[ "$META_EXPECTED" == "true" && "$META_PERSISTED" != "true" ]]; then
+                echo
+                echo "- Source metadata upload failed; job batch persistence is reported independently."
+              fi
+              echo
+              echo "See neon_ingest_report.json for structured per-batch diagnostics."
+            } >> "$GITHUB_STEP_SUMMARY"
+            while IFS=$'\t' read -r BATCH STATUS SQLSTATE; do
+              [[ -z "$BATCH" ]] && continue
+              ANNOTATION="batch ${BATCH}: HTTP ${STATUS}, SQLSTATE ${SQLSTATE}"
+              ANNOTATION="${ANNOTATION//'%'/'%25'}"
+              ANNOTATION="${ANNOTATION//$'\r'/'%0D'}"
+              ANNOTATION="${ANNOTATION//$'\n'/'%0A'}"
+              echo "::warning title=Neon job batch failure::${ANNOTATION}"
+            done < <(jq -r '.job_batch_failures[]? | [.batch // "?", .status_code // "n/a", .sqlstate // "n/a"] | @tsv' artifacts/neon_ingest_report.json)
+            META_FAILED="$(jq -r '(.metadata_expected == true) and (.metadata_persisted != true)' artifacts/neon_ingest_report.json)"
+            if [[ "$META_FAILED" == "true" ]]; then
+              echo "::warning title=Neon source metadata::Source health metadata was not persisted; job batches are reported separately."
+            fi
+          fi
           if [[ $EXIT_CODE -ne 0 ]]; then
             echo "::error::Pipeline exited with code $EXIT_CODE. Original run artifacts are preserved; no automatic second scrape will be started."
             exit $EXIT_CODE
