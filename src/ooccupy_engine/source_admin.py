@@ -121,22 +121,7 @@ def _validate_sources(sources: list[SourceConfig]) -> list[str]:
         pagination = source.pagination if isinstance(source.pagination, dict) else {}
         if pagination.get("mode") == "cursor" and not pagination.get("next_cursor_path"):
             issues.append(prefix + "cursor pagination requires next_cursor_path")
-        required_envs = {
-            name
-            for name in (
-                source.requires_env,
-                *source.requires_env_all,
-                source.auth.get("env") if isinstance(source.auth, dict) else None,
-            )
-            if isinstance(name, str) and name
-        }
-        has_fallback_url = bool(source.url and source.url.startswith(("http://", "https://")))
-        if (
-            source.url_env
-            and not os.getenv(source.url_env)
-            and source.enabled
-            and (source.url_env in required_envs or not has_fallback_url)
-        ):
+        if source.url_env and not os.getenv(source.url_env) and source.enabled:
             issues.append(prefix + f"url_env={source.url_env} is unset but source is enabled")
     return issues
 
