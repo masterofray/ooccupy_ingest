@@ -69,7 +69,8 @@
           },
           "url_env": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Optional environment variable containing a URL override. If unset, the source uses its static url value."
           },
           "enabled": {
             "type": "boolean"
