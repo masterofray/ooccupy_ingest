@@ -2,7 +2,10 @@
 
 This file explains the active and intentionally gated sources in `config/sources.yaml`. A configured source is not automatically a guaranteed source: check `artifacts/source_diagnostics.json` after each run. Never infer successful ingestion from a green workflow badge alone.
 
-## Active and credentialed sources
+## Source failure health and Jooble 403
+
+Before deploying the updated Neon Functions, apply `sql/migrations/009_source_health_failure_classes.sql` once to the existing database (Neon SQL Editor or `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/migrations/009_source_health_failure_classes.sql`). The migration adds `last_failure_class` and `circuit_cooldown_sec`, which are read by `/source-health` and written by `/ingest`. The GitHub ingestion workflow does not silently run database migrations.
+
 
 | Source | Readiness | Query / region behavior | Notes |
 |---|---|---|---|
@@ -69,7 +72,25 @@ The pipeline loads `CANDIDATE_PROFILE_FILE` (default `config/candidate_profile.y
 
 Every run writes `artifacts/source_diagnostics.json`. Inspect each source's `status`, `reason`, `missing_environment`, `http_status`, `item_count`, `request_count`, `pages_fetched` and `query_count`. Expected states include `success`, `empty_results`, `failed`, `missing_environment`, `policy_review_required`, `disabled_in_registry`, `skipped_poll_interval`, `skipped_daily_quota` and `skipped_circuit`.
 
-An HTTP success with `item_count: 0` means the API answered but the current query returned no parseable jobs; it is not a successful ingestion of job records. The pipeline now exits non-zero for `EMPTY_RESULTS` (2), `DEGRADED_PARTIAL_SOURCE_FAILURE` (3), `NO_SOURCES_POLLED` (4), and fatal/all-source failures (1), so CI cannot report an ordinary green success when no source was actually polled or an attempted source failed. Check `skipped_poll_interval` and `skipped_daily_quota` before interpreting a source as broken: Arbeitnow, Adzuna and RemoteYeah have six-hour/hourly intervals as configured; Findwork, Reed, Jobicy, Himalayas and Jooble have six-hour intervals. Jooble is capped at 100 requests/day by the provider; the repository reserves at most eight requests per run for its four queries × two pages.
+A valid HTTP response with an empty array at the documented response path is a successful empty feed, distinct from malformed JSON/XML or a response whose documented item container disappeared. Schema drift is recorded as `response_shape` and opens a cooldown; access-denial HTML is `access_denied`. Inspect `artifacts/source_diagnostics.json` for source status, HTTP status, failure class, cooldown, request count, parsed response count, and sanitized reason.
+
+A partial source failure remains visible as `DEGRADED_PARTIAL_SOURCE_FAILURE` in diagnostics and the Actions summary. It does **not** fail the workflow when successful coverage meets `[source_health] min_successful_coverage` (default `0.50`); the default minimum can be overridden with `MIN_SUCCESSFUL_SOURCE_COVERAGE`. It exits 3 when coverage is below the threshold. A human-review browser wall uses the same coverage rule, while retaining `needs_human` and screenshot diagnostics. The pipeline still fails when there are no ready sources, all attempted sources fail, no source was polled, the result is empty under the existing empty-results policy, or Neon ingestion itself fails. Valid empty and 304/not-modified responses count as successful source checks, but do not add jobs.
+
+HTTP retry policy is bounded: only transport failures, 408, 425, 429 and transient 5xx are retried; 400/401/403/404/410/422 are permanent and are not retried. Retry-After is honored up to the in-run wait cap; longer delays defer the source through the persisted circuit cooldown. Browser collectors stop on login/CAPTCHA/access walls and never bypass them. There is no Jooble browser fallback: the registry has no separately configured, policy-approved alternative for the same Jooble coverage, so the engine continues with independent feeds instead. Check `skipped_poll_interval` and `skipped_daily_quota` before interpreting a source as broken. Jooble is capped at 100 requests/day per country-specific key; the repository reserves up to eight initial requests/run for its four queries × two pages and reserves retry headroom in the scheduler.
+
+**Jooble HTTP 403:** Jooble's official API documentation defines 403 as an invalid or missing API key and requires a country-specific key for the corresponding regional domain. For the configured Indonesia source, `JOOBLE_API_URL` must be a complete HTTPS URL of the form `https://id.jooble.org/api/<KEY>`. The registry validates URL structure and regional host without logging the key. A structurally valid URL cannot prove that the key is active; if the request still receives 403, check that the GitHub Secret contains the current active Indonesia key, has no extra whitespace, and has not been revoked. After correcting the secret, the six-hour source circuit will expire naturally. To intentionally clear only the Jooble cooldown after verifying the corrected secret, run this SQL in Neon:
+
+```sql
+UPDATE source_health
+SET consecutive_failures = 0,
+    circuit_open_until = NULL,
+    circuit_cooldown_sec = 0,
+    last_failure_class = NULL,
+    last_error = NULL
+WHERE source = 'jooble';
+```
+
+Do not run it to force repeated requests against a still-failing key. Do not retry, rotate identity, or scrape around the denial. [Official Jooble REST API docs](https://help.jooble.org/en/support/solutions/articles/60001448238-rest-api-documentation).
 
 ## AI provider path for ingestion and job application
 
