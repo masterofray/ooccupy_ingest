@@ -80,12 +80,67 @@ def _as_utc_timestamp(value: Any) -> datetime | None:
         return None
 
 
+def assess_source_health(
+    *,
+    ready_count: int,
+    attempted_rows: list[dict[str, Any]],
+    raw_job_count: int,
+    minimum_coverage: float = 0.50,
+) -> dict[str, Any]:
+    """Aggregate source health without hiding partial failures.
+
+    A valid empty feed and a 304 Not Modified response count as successful
+    source coverage. Needs-human outcomes remain distinct from source failure.
+    """
+    evaluated = len(attempted_rows)
+    polled = sum(row.get("status") != "invalid_configuration" for row in attempted_rows)
+    successes = sum(row.get("status") in {"success", "empty_results"} for row in attempted_rows)
+    configuration_failures = sum(row.get("status") == "invalid_configuration" for row in attempted_rows)
+    runtime_failures = sum(row.get("status") == "failed" for row in attempted_rows)
+    failures = runtime_failures + configuration_failures
+    human = sum(row.get("status") == "needs_human" for row in attempted_rows)
+    coverage = successes / evaluated if evaluated else 0.0
+    threshold = min(1.0, max(0.0, float(minimum_coverage)))
+    threshold_met = evaluated > 0 and coverage >= threshold
+
+    if ready_count == 0:
+        verdict = "DEGRADED_NO_READY_SOURCES"
+    elif polled == 0:
+        verdict = "NO_SOURCES_POLLED"
+    elif failures and failures >= polled and successes == 0 and human == 0:
+        verdict = "DEGRADED_ALL_SOURCES_FAILED"
+    elif failures:
+        verdict = "DEGRADED_PARTIAL_SOURCE_FAILURE"
+    elif human:
+        verdict = "DEGRADED_HUMAN_REVIEW"
+    elif raw_job_count == 0 and evaluated:
+        verdict = "EMPTY_RESULTS"
+    elif not evaluated:
+        verdict = "NO_SOURCES_POLLED"
+    else:
+        verdict = "HEALTHY"
+
+    return {
+        "health_verdict": verdict,
+        "sources_attempted": polled,
+        "sources_evaluated": evaluated,
+        "sources_succeeded": successes,
+        "sources_failed": failures,
+        "sources_configuration_failed": configuration_failures,
+        "sources_needs_human": human,
+        "source_success_coverage": round(coverage, 4),
+        "minimum_source_coverage": threshold,
+        "source_coverage_threshold_met": threshold_met,
+    }
+
+
 def select_pollable_sources(
     sources      : list[SourceConfig],            # noqa: E203
     source_health: dict[str, dict[str, Any]],
     *,
     now                : datetime | None = None,  # noqa: E203
     search_query_count : int = 1,
+    max_retries        : int = 0,
 ) -> tuple[list[SourceConfig], dict[str, list[str]]]:
     """Apply server circuit state, minimum poll intervals, and UTC daily budgets."""
     current   = (now or datetime.now(UTC)).astimezone(UTC)  # noqa: E221
@@ -121,7 +176,10 @@ def select_pollable_sources(
         query_limit = max(1, min(10, int(profile_query.get("max_queries", 1)))) if profile_query else 1
         if profile_query.get("combine_terms", False):
             query_limit = 1
-        reserved_requests = min(20, max_pages * min(max(1, search_query_count), query_limit))
+        base_requests = max_pages * min(max(1, search_query_count), query_limit)
+        # Reserve worst-case bounded retries so a source cannot exceed its
+        # daily quota because transient failures generated extra attempts.
+        reserved_requests = base_requests * (max(0, min(3, max_retries)) + 1)
 
         if source.max_requests_per_day is None:
             remaining_requests: int | None = None
@@ -242,6 +300,10 @@ async def _scrape_playwright_sources(
     sources: list[SourceConfig],
     recent_keys: set[tuple[str, str]],
     artifacts_dir: Path,
+    *,
+    retries: int = 2,
+    transient_cooldown_sec: int = 1_800,
+    permanent_cooldown_sec: int = 21_600,
 ) -> tuple[list[RawJob], list[dict[str, str]], list[dict[str, Any]]]:
     enabled = [source for source in sources if source.request_ready and source.type == "playwright"]
     if not enabled:
@@ -253,7 +315,12 @@ async def _scrape_playwright_sources(
             {"source": item.name, "status": "failure", "item_count": 0, "error": message}
             for item in enabled
         ]
-    scraper = scraper_cls(artifacts_dir)
+    scraper = scraper_cls(
+        artifacts_dir,
+        retries=retries,
+        transient_cooldown_sec=transient_cooldown_sec,
+        permanent_cooldown_sec=permanent_cooldown_sec,
+    )
     return await scraper.scrape_many(enabled, recent_keys)
 
 
@@ -280,6 +347,8 @@ async def _scrape_selenium_sources(
     sources      : list[SourceConfig],        # noqa: E203
     recent_keys  : set[tuple[str, str]],      # noqa: E203
     artifacts_dir: Path,
+    *,
+    permanent_cooldown_sec: int = 21_600,
 ) -> tuple[list[RawJob], list[dict[str, str]], list[dict[str, Any]]]:
     enabled = [source for source in sources if source.request_ready and source.type == "selenium"]
     if not enabled:
@@ -313,7 +382,7 @@ async def _scrape_selenium_sources(
         )
     except Exception as exc:
         safe_error = redact_secrets(str(exc))
-        logger.exception("Selenium scraping batch failed", extra={"error": safe_error})
+        logger.error("Selenium scraping batch failed (%s)", type(exc).__name__, extra={"error": safe_error})
         errors = [
             {"source": source.name, "error": safe_error}
             for source in enabled
@@ -330,14 +399,24 @@ async def _scrape_selenium_sources(
 
     for source, result in zip(enabled, results, strict=True):
         if isinstance(result, BaseException):
-            safe_error = redact_secrets(str(result))
-            logger.error("Selenium source failed", extra={"source": source.name, "error": safe_error})
+            if not isinstance(result, Exception):
+                raise result
+            is_human = type(result).__name__ == "AccessWallError"
+            safe_error = (
+                str(result)[:500] if is_human
+                else f"Selenium source failed ({type(result).__name__}); inspect the source configuration and browser diagnostics."
+            )
+            status = "needs_human" if is_human else "failure"
+            failure_class = "access_denied" if is_human else "browser_error"
+            logger.error("Selenium source failed", extra={"source": source.name, "failure_class": failure_class, "error": redact_secrets(safe_error)})
             errors.append({"source": source.name, "error": safe_error})
             metrics.append({
                 "source"    : source.name,  # noqa: E203
-                "status"    : "failure",    # noqa: E203
+                "status"    : status,        # noqa: E203
                 "item_count": 0,
-                "error"     : safe_error,   # noqa: E203
+                "error"     : safe_error,    # noqa: E203
+                "failure_class": failure_class,
+                "circuit_cooldown_sec": permanent_cooldown_sec,
             })
         else:
             jobs.extend(result)
@@ -395,6 +474,13 @@ async def run_pipeline(
     client        : NeonIngestionClient | None = None    # noqa: E203, E221
     source_health : dict[str, dict[str, Any]]  = dict()  # noqa: E203, E221
     errors        : list[dict[str, str]]       = list()  # noqa: E203, E221
+    for source in sources:
+        if source.configuration_error:
+            logger.error(
+                "Source configuration rejected; source quarantined",
+                extra={"source": source.name, "failure_class": "configuration", "error": source.configuration_error},
+            )
+            errors.append({"source": source.name, "error": source.configuration_error})
 
     if not dry_run:
         if not settings.neon_ingest_url or not settings.ingest_api_key:
@@ -422,7 +508,10 @@ async def run_pipeline(
             errors.append({"source": "neon-preflight", "error": safe_error})
 
     active_sources, source_skips = select_pollable_sources(
-        enabled_sources, source_health, search_query_count=max(1, len(profile_search_terms))
+        enabled_sources,
+        source_health,
+        search_query_count=max(1, len(profile_search_terms)),
+        max_retries=settings.http_retries,
     )
     skipped_by_circuit           = source_skips["circuit"]        # noqa: E221
     skipped_by_poll              = source_skips["poll_interval"]  # noqa: E221
@@ -456,7 +545,12 @@ async def run_pipeline(
                 concurrency = settings.http_concurrency,  # noqa: E251
                 retries     = settings.http_retries,      # noqa: E251
             ) as http:
-                scraper              = RssJsonScraper(http)  # noqa: E221
+                scraper              = RssJsonScraper(
+                    http,
+                    permanent_cooldown_sec=settings.permanent_source_cooldown_sec,
+                    transient_cooldown_sec=settings.transient_source_cooldown_sec,
+                    schema_cooldown_sec=settings.schema_source_cooldown_sec,
+                )
                 http_jobs, http_errors = await scraper.scrape_many(
                     active_sources,
                     recent_keys,
@@ -467,13 +561,14 @@ async def run_pipeline(
                 errors.extend(http_errors)
         except Exception as exc:
             safe_error = redact_secrets(str(exc))
-            logger.exception("HTTP/RSS/JSON scraping stage failed", extra={"error": safe_error})
+            logger.error("HTTP/RSS/JSON scraping stage failed (%s)", type(exc).__name__, extra={"error": safe_error})
             errors.append({"source": "http-scraper", "error": safe_error})
 
         selenium_jobs, selenium_errors, selenium_metrics = await _scrape_selenium_sources(
             selenium_sources,
             recent_keys,
             settings.artifacts_dir,
+            permanent_cooldown_sec=settings.permanent_source_cooldown_sec,
         )
         source_metrics.extend(selenium_metrics)
         errors.extend(selenium_errors)
@@ -482,6 +577,9 @@ async def run_pipeline(
             playwright_sources,
             recent_keys,
             settings.artifacts_dir,
+            retries=settings.http_retries,
+            transient_cooldown_sec=settings.transient_source_cooldown_sec,
+            permanent_cooldown_sec=settings.permanent_source_cooldown_sec,
         )
         source_metrics.extend(playwright_metrics)
         errors.extend(playwright_errors)
@@ -673,6 +771,9 @@ async def run_pipeline(
             if missing:
                 status = "missing_environment"
                 reason = "Missing required environment variables: " + ", ".join(missing)
+            elif source.configuration_error:
+                status = "invalid_configuration"
+                reason = source.configuration_error
             elif source.policy_status in source.blocked_policy_states:
                 status = "policy_review_required" if source.policy_status == "review_required" else "policy_blocked"
                 reason = source.disabled_reason or f"Source policy status is {source.policy_status}"
@@ -706,35 +807,34 @@ async def run_pipeline(
                 "enabled": bool(source.enabled),
                 "request_ready": bool(source.request_ready),
                 "policy_status": source.policy_status,
+                "configuration_error": source.configuration_error,
                 "missing_environment": missing,
                 "status": status,
                 "reason": reason,
                 "item_count": int(metric.get("item_count", 0)),
                 "http_status": metric.get("http_status"),
+                "failure_class": metric.get("failure_class") or ("configuration" if source.configuration_error else None),
+                "circuit_cooldown_sec": metric.get("circuit_cooldown_sec"),
+                "response_item_count": metric.get("response_item_count"),
                 "request_count": int(metric.get("request_count", 0)),
                 "pages_fetched": int(metric.get("pages_fetched", 0)),
                 "query_count": int(metric.get("query_count", 0)),
             })
 
         attempted_rows = [row for row in source_rows if row["status"] in {"success", "empty_results", "failed", "needs_human"}]
+        assessed_rows = attempted_rows + [row for row in source_rows if row["status"] == "invalid_configuration"]
+        health_assessment = assess_source_health(
+            ready_count=sum(1 for source in sources if source.request_ready),
+            attempted_rows=assessed_rows,
+            raw_job_count=len(raw_jobs),
+            minimum_coverage=settings.min_successful_source_coverage,
+        )
         successful_rows = [row for row in attempted_rows if row["status"] in {"success", "empty_results"}]
-        failed_rows = [row for row in attempted_rows if row["status"] == "failed"]
+        failed_rows = [row for row in assessed_rows if row["status"] in {"failed", "invalid_configuration"}]
+        configuration_failed_rows = [row for row in assessed_rows if row["status"] == "invalid_configuration"]
         human_review_rows = [row for row in attempted_rows if row["status"] == "needs_human"]
         ready_count = sum(1 for source in sources if source.request_ready)
-        if ready_count == 0:
-            health_verdict = "DEGRADED_NO_READY_SOURCES"
-        elif attempted_rows and len(failed_rows) == len(attempted_rows):
-            health_verdict = "DEGRADED_ALL_SOURCES_FAILED"
-        elif failed_rows:
-            health_verdict = "DEGRADED_PARTIAL_SOURCE_FAILURE"
-        elif human_review_rows:
-            health_verdict = "DEGRADED_HUMAN_REVIEW"
-        elif len(raw_jobs) == 0 and attempted_rows:
-            health_verdict = "EMPTY_RESULTS"
-        elif not attempted_rows:
-            health_verdict = "NO_SOURCES_POLLED"
-        else:
-            health_verdict = "HEALTHY"
+        health_verdict = str(health_assessment["health_verdict"])
 
         diagnostics_payload = {
             "generated_at": datetime.now(UTC).isoformat(),
@@ -745,9 +845,14 @@ async def run_pipeline(
             "sources_ready": ready_count,
             "sources_active": len(active_sources),
             "sources_attempted": len(attempted_rows),
+            "sources_evaluated": len(assessed_rows),
             "sources_succeeded": len(successful_rows),
             "sources_failed": len(failed_rows),
+            "sources_configuration_failed": len(configuration_failed_rows),
             "sources_needs_human": len(human_review_rows),
+            "source_success_coverage": health_assessment["source_success_coverage"],
+            "minimum_source_coverage": health_assessment["minimum_source_coverage"],
+            "source_coverage_threshold_met": health_assessment["source_coverage_threshold_met"],
             "raw_jobs_fetched": len(raw_jobs),
             "jobs_after_digest": len(applied_filtered),
             "source_errors": errors,
@@ -762,17 +867,23 @@ async def run_pipeline(
         if health_verdict.startswith("DEGRADED") or health_verdict in {"EMPTY_RESULTS", "NO_SOURCES_POLLED"}:
             logger.warning("Source ingestion health verdict: %s", health_verdict, extra={
                 "sources_ready": ready_count, "sources_attempted": len(attempted_rows),
-                "sources_failed": len(failed_rows), "raw_jobs_fetched": len(raw_jobs),
+                "sources_failed": len(failed_rows), "sources_configuration_failed": len(configuration_failed_rows),
+                "raw_jobs_fetched": len(raw_jobs),
                 "diagnostics": str(diagnostics_path),
             })
 
         return {
             "health_verdict"               : health_verdict,
+            "source_success_coverage"       : health_assessment["source_success_coverage"],
+            "minimum_source_coverage"        : health_assessment["minimum_source_coverage"],
+            "source_coverage_threshold_met"  : health_assessment["source_coverage_threshold_met"],
             "sources_configured"           : len(sources),
             "sources_ready"                : ready_count,
             "sources_active"               : len(active_sources),
             "sources_attempted"            : len(attempted_rows),
+            "sources_evaluated"             : len(assessed_rows),
             "sources_failed"               : len(failed_rows),
+            "sources_configuration_failed" : len(configuration_failed_rows),
             "sources_needs_human"          : len(human_review_rows),
             "profile_available"            : candidate_profile is not None,
             "profile_search_terms"          : list(profile_search_terms),
@@ -846,10 +957,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("No job records were fetched; inspect artifacts/source_diagnostics.json before treating this run as successful.")
         return 2
     if summary.get("health_verdict") == "DEGRADED_PARTIAL_SOURCE_FAILURE":
-        logger.error("One or more attempted job sources failed; inspect artifacts/source_diagnostics.json.")
+        coverage = float(summary.get("source_success_coverage", 0.0) or 0.0)
+        minimum = float(summary.get("minimum_source_coverage", 0.50) or 0.50)
+        if bool(summary.get("source_coverage_threshold_met")):
+            logger.warning(
+                "Partial source failure; coverage %.1f%% meets the %.1f%% threshold. "
+                "Healthy feeds completed; inspect artifacts/source_diagnostics.json for quarantined sources.",
+                coverage * 100,
+                minimum * 100,
+            )
+            return 0
+        logger.error(
+            "Partial source failure; coverage %.1f%% is below the %.1f%% threshold. "
+            "Inspect artifacts/source_diagnostics.json.",
+            coverage * 100,
+            minimum * 100,
+        )
         return 3
     if summary.get("health_verdict") == "DEGRADED_HUMAN_REVIEW":
-        logger.error("A browser source requires human review; inspect artifacts/source_diagnostics.json and screenshots.")
+        coverage = float(summary.get("source_success_coverage", 0.0) or 0.0)
+        minimum = float(summary.get("minimum_source_coverage", 0.50) or 0.50)
+        if bool(summary.get("source_coverage_threshold_met")):
+            logger.warning(
+                "A browser source requires human review, but independent-source coverage %.1f%% "
+                "meets the %.1f%% threshold; inspect artifacts/source_diagnostics.json.",
+                coverage * 100,
+                minimum * 100,
+            )
+            return 0
+        logger.error(
+            "A browser source requires human review and source coverage %.1f%% is below the %.1f%% threshold; "
+            "inspect artifacts/source_diagnostics.json and screenshots.",
+            coverage * 100,
+            minimum * 100,
+        )
         return 5
     if summary.get("health_verdict") == "NO_SOURCES_POLLED":
         logger.error("No source was polled (all were skipped or unavailable); inspect poll intervals and source diagnostics.")
