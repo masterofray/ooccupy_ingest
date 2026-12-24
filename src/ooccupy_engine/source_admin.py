@@ -121,8 +121,6 @@ def _validate_sources(sources: list[SourceConfig]) -> list[str]:
         pagination = source.pagination if isinstance(source.pagination, dict) else {}
         if pagination.get("mode") == "cursor" and not pagination.get("next_cursor_path"):
             issues.append(prefix + "cursor pagination requires next_cursor_path")
-        if source.url_env and not os.getenv(source.url_env) and source.enabled:
-            issues.append(prefix + f"url_env={source.url_env} is unset but source is enabled")
     return issues
 
 
