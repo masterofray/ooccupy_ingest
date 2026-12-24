@@ -839,3 +839,8 @@ python -m pytest -vv --tb=short -rA tests/
 * \[ \] Add tenant isolation and row-level security before any multi-candidate or customer-facing SaaS deployment.
 
 This repository provides the application/data workflows and operational scaffolding. It is not a claim that your Neon project, API credentials, provider accounts, source permissions, or production observability have been provisioned. Treat staging verification as a release gate, not ceremonial paperwork.
+### Neon ingestion reliability
+
+Live runs emit `artifacts/neon_ingest_report.json` alongside the source diagnostics. Job chunks are persisted independently from the one-time source-health metadata request, so a metadata schema issue cannot discard the first job chunk. The report identifies successful/failed batch counts, inserted/received counts, and sanitized HTTP status, SQLSTATE, response error and request ID. A failed job batch still makes the run non-zero; source-metadata failure is surfaced separately and does not imply that already-persisted job rows were lost.
+
+The optional assistant digest uses `[neon].assistant_timeout_sec` (default 120 seconds, bounded 20–300; override with `NEON_ASSISTANT_TIMEOUT_SEC`). Because `assistant/digest` is a non-idempotent POST, it is not automatically retried or sent to a fallback after an ambiguous timeout. Job persistence remains independent from assistant-digest completion.
