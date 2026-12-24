@@ -401,19 +401,15 @@ jobs:
           echo "=== Artifacts Directory ==="
           ls -la artifacts/ || true
 
-          if [[ $EXIT_CODE -ne 0 ]]; then
-            echo "::error::Pipeline exited with code $EXIT_CODE"
-            if [[ "$DRY_RUN" != "true" && -n "${NEON_INGEST_URL:-}" && -n "${INGEST_API_KEY:-}" ]]; then
-              echo "=== Failover: Running local dry-run to preserve digest artifacts ==="
-              uv run python -m ooccupy_engine.pipeline --dry-run --trigger "$RUN_TRIGGER" || true
-            fi
-            exit $EXIT_CODE
-          fi
           if [[ -f artifacts/source_diagnostics.json ]]; then
             HEALTH="$(jq -r '.health_verdict // "UNKNOWN"' artifacts/source_diagnostics.json 2>/dev/null || echo UNKNOWN)"
             READY="$(jq -r '.sources_ready // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
             FETCHED="$(jq -r '.raw_jobs_fetched // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
             FAILED="$(jq -r '.sources_failed // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            CONFIG_FAILED="$(jq -r '.sources_configuration_failed // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            HUMAN="$(jq -r '.sources_needs_human // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            COVERAGE="$(jq -r '.source_success_coverage // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            MIN_COVERAGE="$(jq -r '.minimum_source_coverage // 0.5' artifacts/source_diagnostics.json 2>/dev/null || echo 0.5)"
             echo "Source health: $HEALTH | ready=$READY | fetched=$FETCHED | failed=$FAILED"
             {
               echo "### OOCCupy source ingestion"
@@ -422,15 +418,38 @@ jobs:
               echo "| Health verdict | $HEALTH |"
               echo "| Ready sources | $READY |"
               echo "| Jobs fetched | $FETCHED |"
-              echo "| Failed sources | $FAILED |"
+              echo "| Failed sources (including configuration) | $FAILED |"
+              echo "| Configuration failures | $CONFIG_FAILED |"
+              echo "| Sources needing human review | $HUMAN |"
+              echo "| Successful source coverage | $COVERAGE |"
+              echo "| Minimum required coverage | $MIN_COVERAGE |"
+              if [[ "$FAILED" != "0" || "$HUMAN" != "0" ]]; then
+                echo "| Failure handling | Partial failure remains visible; healthy feeds continued |"
+                echo
+                jq -r '.sources[] | select(.status == "failed" or .status == "invalid_configuration" or .status == "needs_human") | "- `\(.name)`: \(.status) / \(.failure_class // .configuration_error // "human-review")"' artifacts/source_diagnostics.json 2>/dev/null || true
+              fi
               echo
-              echo "See \`source_diagnostics.json\` for per-source status and missing environment-variable names."
+              echo "See source_diagnostics.json for per-source status, failure class, cooldown, and missing environment-variable names."
             } >> "$GITHUB_STEP_SUMMARY"
             if [[ "$HEALTH" != "HEALTHY" ]]; then
               echo "::warning::Ingestion completed with source-health verdict $HEALTH; inspect artifacts/source_diagnostics.json."
             fi
+            # Emit one safe GitHub annotation per failed/configuration-blocked
+            # source. Do not include provider response bodies or request URLs.
+            while IFS=$'\t' read -r SOURCE_NAME SOURCE_STATUS FAILURE_CLASS; do
+              [[ -z "$SOURCE_NAME" ]] && continue
+              ANNOTATION="${SOURCE_NAME}: ${SOURCE_STATUS} (${FAILURE_CLASS:-source-health})"
+              ANNOTATION="${ANNOTATION//'%'/'%25'}"
+              ANNOTATION="${ANNOTATION//$'\r'/'%0D'}"
+              ANNOTATION="${ANNOTATION//$'\n'/'%0A'}"
+              echo "::warning title=Ingestion source ${SOURCE_NAME}::${ANNOTATION}"
+            done < <(jq -r '.sources[] | select(.status == "failed" or .status == "invalid_configuration" or .status == "needs_human") | [.name, .status, (.failure_class // "source-health")] | @tsv' artifacts/source_diagnostics.json 2>/dev/null || true)
           else
             echo "::warning::source_diagnostics.json was not produced; source completeness could not be assessed."
+          fi
+          if [[ $EXIT_CODE -ne 0 ]]; then
+            echo "::error::Pipeline exited with code $EXIT_CODE. Original run artifacts are preserved; no automatic second scrape will be started."
+            exit $EXIT_CODE
           fi
           echo "Pipeline command completed; inspect source health and fetched-job counts before treating this run as complete."
 
