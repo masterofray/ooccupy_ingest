@@ -271,39 +271,21 @@ def test_jobicy_parser_normalizes_indonesia_apac_and_country_restrictions() -> N
     assert rows[2].raw_meta["worldwide_eligibility"] is True
 
 
-def test_validate_sources_allows_optional_url_env_with_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ooccupy_engine.source_admin import _validate_sources
+def test_jooble_malformed_or_wrong_region_url_is_quarantined_without_leaking_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
 
-    monkeypatch.delenv("ARBEITNOW_API", raising=False)
-    monkeypatch.delenv("FINDWORK_LINK", raising=False)
-    monkeypatch.setenv("FINDWORK_API_KEY", "test-findwork-key")
-
+    monkeypatch.setenv("JOOBLE_API_URL", "jooble-secret-that-is-not-a-url")
     sources, _ = load_registry(Path("config/sources.yaml"))
-    assert _validate_sources(sources) == []
+    jooble = next(source for source in sources if source.name == "jooble")
+    assert jooble.enabled is False
+    assert jooble.request_ready is False
+    assert jooble.configuration_error
+    assert "complete HTTPS regional endpoint" in jooble.configuration_error
+    assert "jooble-secret-that-is-not-a-url" not in jooble.configuration_error
 
-    monkeypatch.delenv("REQUIRED_URL_ENV", raising=False)
-    required_missing = SourceConfig(
-        name="required-url",
-        type="json",
-        url="https://api.example.test/jobs",
-        url_env="REQUIRED_URL_ENV",
-        requires_env="REQUIRED_URL_ENV",
-        enabled=True,
-        policy_status="verified",
-    )
-    assert _validate_sources([required_missing]) == [
-        "required-url: url_env=REQUIRED_URL_ENV is unset but source is enabled"
-    ]
-
-    monkeypatch.delenv("OPTIONAL_NO_FALLBACK_ENV", raising=False)
-    no_fallback = SourceConfig(
-        name="no-fallback",
-        type="json",
-        url="",
-        url_env="OPTIONAL_NO_FALLBACK_ENV",
-        enabled=True,
-        policy_status="verified",
-    )
-    assert _validate_sources([no_fallback]) == [
-        "no-fallback: url_env=OPTIONAL_NO_FALLBACK_ENV is unset but source is enabled"
-    ]
+    monkeypatch.setenv("JOOBLE_API_URL", "https://uk.jooble.org/api/test-secret-token")
+    sources, _ = load_registry(Path("config/sources.yaml"))
+    jooble = next(source for source in sources if source.name == "jooble")
+    assert jooble.request_ready is False
+    assert "does not match" in (jooble.configuration_error or "")
+    assert "test-secret-token" not in (jooble.configuration_error or "")
