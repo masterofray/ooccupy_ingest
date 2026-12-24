@@ -99,6 +99,22 @@ describe("zod request schemas", () => {
       ],
     });
     assert.equal(parsed.success, true);
+
+    const sourceHealthStatuses = ingestRequestSchema.safeParse({
+      run_trigger: "manual",
+      jobs: [],
+      source_metrics: [
+        { source: "jooble", status: "failure", item_count: 0, http_status: 403,
+          failure_class: "permanent_http", circuit_cooldown_sec: 21600,
+          error: "Jooble rejected the regional API key; verify provider access." },
+        { source: "weworkremotely", status: "empty", item_count: 0, http_status: 200,
+          not_modified: false, response_item_count: 0 },
+        { source: "career-page", status: "needs_human", item_count: 0,
+          failure_class: "access_denied", circuit_cooldown_sec: 21600 },
+      ],
+      source_errors: [],
+    });
+    assert.equal(sourceHealthStatuses.success, true);
   });
 
   it("validates assistant profile, autofill, interview, and comparison schemas", () => {
