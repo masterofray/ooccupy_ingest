@@ -51,8 +51,20 @@ SECRET_QUERY_VALUE_PATTERN  = re.compile(
     r"secret|client_secret|key)=)[^&#\s]+")
 
 def is_retryable_status(status: int | None) -> bool:
-    """True for 429 or any 5xx, matching the original retry semantics."""
-    return status is not None and (status == HTTP_TOO_MANY_REQUESTS or status >= 500)
+    """Return True only for bounded transient HTTP responses.
+
+    Permanent/configuration responses (400/401/403/404/501/505/511) are
+    deliberately excluded. 408 and 425 are safe to retry for idempotent GETs
+    and the configured search POST operations; 429 and transient 5xx are
+    bounded by the caller's retry count and Retry-After cap.
+    """
+    if status is None:
+        return False
+    if status in {408, 425, HTTP_TOO_MANY_REQUESTS}:
+        return True
+    if 500 <= status <= 599 and status not in {501, 505, 511}:
+        return True
+    return False
 
 if __name__ == '__main__':
     pass
