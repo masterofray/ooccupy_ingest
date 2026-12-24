@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from ooccupy_engine.scrapers.playwright_browser import (
     _host_allowed,
     _is_human_wall,
@@ -145,3 +147,92 @@ sources:
     assert source.type == "playwright"
     assert source.request_ready is True
     assert source.browser_config["allowed_hosts"] == ["careers.example.test"]
+
+
+def test_playwright_403_stops_as_human_review_without_retry(tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from ooccupy_engine.scrapers.playwright_browser import BrowserNeedsHumanError, PlaywrightScraper
+
+    calls = 0
+
+    class BodyLocator:
+        async def inner_text(self, timeout=None):
+            return "Ordinary page body"
+
+    class Page:
+        def locator(self, _selector):
+            return BodyLocator()
+
+        async def goto(self, _url, **_kwargs):
+            nonlocal calls
+            calls += 1
+            return SimpleNamespace(status=403, headers={})
+
+    scraper = PlaywrightScraper(tmp_path, retries=3)
+    with pytest.raises(BrowserNeedsHumanError):
+        asyncio.run(scraper._goto_with_retry(Page(), "https://careers.example.test/jobs", 10_000))
+    assert calls == 1
+
+
+def test_playwright_429_retry_after_is_respected_and_long_delay_is_deferred(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from ooccupy_engine.scrapers.playwright_browser import BrowserHttpError, PlaywrightScraper
+
+    calls = 0
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    class BodyLocator:
+        async def inner_text(self, timeout=None):
+            return "Ordinary page body"
+
+    class RetryPage:
+        def locator(self, _selector):
+            return BodyLocator()
+
+        async def goto(self, _url, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return SimpleNamespace(status=429, headers={"Retry-After": "4"})
+            return SimpleNamespace(status=200, headers={})
+
+    scraper = PlaywrightScraper(tmp_path, retries=2)
+    response = asyncio.run(scraper._goto_with_retry(RetryPage(), "https://careers.example.test/jobs", 10_000))
+    assert response.status == 200
+    assert calls == 2
+    assert sleeps == [4.0]
+
+    calls = 0
+    sleeps.clear()
+
+    class LongRetryPage:
+        def locator(self, _selector):
+            return BodyLocator()
+
+        async def goto(self, _url, **_kwargs):
+            nonlocal calls
+            calls += 1
+            return SimpleNamespace(status=429, headers={"Retry-After": "3600"})
+
+    with pytest.raises(BrowserHttpError) as caught:
+        asyncio.run(scraper._goto_with_retry(LongRetryPage(), "https://careers.example.test/jobs", 10_000))
+    assert caught.value.retry_after_sec == 3600
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_selenium_access_wall_is_permanent_but_timeout_is_retryable() -> None:
+    pytest.importorskip("selenium")
+    from selenium.common.exceptions import TimeoutException
+    from ooccupy_engine.selenium.exceptions import AccessWallError
+    from ooccupy_engine.selenium.retry_utils import _is_transient_selenium_exception
+
+    assert _is_transient_selenium_exception(TimeoutException("navigation timeout"))
+    assert not _is_transient_selenium_exception(AccessWallError("HTTP 403; human review required"))

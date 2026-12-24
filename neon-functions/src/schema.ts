@@ -91,10 +91,16 @@ export const jobPayloadSchema = z
 
 export const sourceMetricSchema = z.object({
   source: z.string().trim().min(1).max(100),
-  status: z.enum(["success", "failure"]),
+  status: z.enum(["success", "empty", "failure", "needs_human"]),
   item_count: z.number().int().min(0).max(100_000).default(0),
   latency_ms: z.number().int().min(0).max(3_600_000).nullable().optional(),
   http_status: z.number().int().min(100).max(599).nullable().optional(),
+  failure_class: z.string().trim().min(1).max(80).optional(),
+  circuit_cooldown_sec: z.number().int().min(0).max(604_800).optional(),
+  response_item_count: z.number().int().min(0).max(100_000).optional(),
+  not_modified: z.boolean().optional(),
+  query_count: z.number().int().min(0).max(100).optional(),
+  query_terms: z.array(z.string().max(200)).max(10).optional(),
   error: z.string().max(1_000).optional(),
   etag: z.string().max(1_000).nullable().optional(),
   last_modified: z.string().max(1_000).nullable().optional(),

@@ -59,7 +59,8 @@ export async function getSourceHealth(request: Request): Promise<Response> {
   try {
     const rows = await getSql()`
       SELECT source, enabled, consecutive_failures, circuit_open_until, last_attempt_at,
-             last_success_at, last_failure_at, last_http_status, last_error, items_last_success, last_latency_ms,
+             last_success_at, last_failure_at, last_http_status, last_failure_class, circuit_cooldown_sec,
+             last_error, items_last_success, last_latency_ms,
              last_etag,last_modified,last_next_cursor,last_pages_fetched,last_request_count,requests_day,requests_today,
              average_quality_score,last_schema_signature,schema_drift_state
       FROM source_health

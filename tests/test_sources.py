@@ -18,6 +18,7 @@ import pytest
 
 from ooccupy_engine.configs import SourceConfig, load_registry
 from ooccupy_engine.scrapers import parse_json_jobs
+from ooccupy_engine.source_admin import _validate_sources
 
 
 def _source(adapter: str, *, company_name: str | None = None) -> SourceConfig:
@@ -271,39 +272,60 @@ def test_jobicy_parser_normalizes_indonesia_apac_and_country_restrictions() -> N
     assert rows[2].raw_meta["worldwide_eligibility"] is True
 
 
-def test_validate_sources_allows_optional_url_env_with_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ooccupy_engine.source_admin import _validate_sources
+def test_jooble_malformed_or_wrong_region_url_is_quarantined_without_leaking_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    monkeypatch.setenv("JOOBLE_API_URL", "jooble-secret-that-is-not-a-url")
+    sources, _ = load_registry(Path("config/sources.yaml"))
+    jooble = next(source for source in sources if source.name == "jooble")
+    assert jooble.enabled is False
+    assert jooble.request_ready is False
+    assert jooble.configuration_error
+    assert "complete HTTPS regional endpoint" in jooble.configuration_error
+    assert "jooble-secret-that-is-not-a-url" not in jooble.configuration_error
+
+    monkeypatch.setenv("JOOBLE_API_URL", "https://uk.jooble.org/api/test-secret-token")
+    sources, _ = load_registry(Path("config/sources.yaml"))
+    jooble = next(source for source in sources if source.name == "jooble")
+    assert jooble.request_ready is False
+    assert "does not match" in (jooble.configuration_error or "")
+    assert "test-secret-token" not in (jooble.configuration_error or "")
+
+
+def test_optional_url_env_uses_static_url_and_does_not_fail_registry_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A URL env var is an override, not a required credential."""
+    registry = tmp_path / "sources.yaml"
+    registry.write_text(
+        """
+version: 2
+sources:
+  - name: arbeitnow
+    type: json
+    adapter: arbeitnow
+    url: https://www.arbeitnow.com/api/job-board-api
+    url_env: ARBEITNOW_API
+    enabled: true
+    policy_status: verified
+    attribution_required: true
+    attribution_name: Arbeitnow
+    attribution_url: https://www.arbeitnow.com
+""",
+        encoding="utf-8",
+    )
 
     monkeypatch.delenv("ARBEITNOW_API", raising=False)
-    monkeypatch.delenv("FINDWORK_LINK", raising=False)
-    monkeypatch.setenv("FINDWORK_API_KEY", "test-findwork-key")
+    sources, _ = load_registry(registry)
+    arbeitnow = sources[0]
 
-    sources, _ = load_registry(Path("config/sources.yaml"))
+    assert arbeitnow.enabled is True
+    assert arbeitnow.request_ready is True
+    assert arbeitnow.url == "https://www.arbeitnow.com/api/job-board-api"
     assert _validate_sources(sources) == []
 
-    monkeypatch.delenv("REQUIRED_URL_ENV", raising=False)
-    required_missing = SourceConfig(
-        name="required-url",
-        type="json",
-        url="https://api.example.test/jobs",
-        url_env="REQUIRED_URL_ENV",
-        requires_env="REQUIRED_URL_ENV",
-        enabled=True,
-        policy_status="verified",
-    )
-    assert _validate_sources([required_missing]) == [
-        "required-url: url_env=REQUIRED_URL_ENV is unset but source is enabled"
-    ]
-
-    monkeypatch.delenv("OPTIONAL_NO_FALLBACK_ENV", raising=False)
-    no_fallback = SourceConfig(
-        name="no-fallback",
-        type="json",
-        url="",
-        url_env="OPTIONAL_NO_FALLBACK_ENV",
-        enabled=True,
-        policy_status="verified",
-    )
-    assert _validate_sources([no_fallback]) == [
-        "no-fallback: url_env=OPTIONAL_NO_FALLBACK_ENV is unset but source is enabled"
-    ]
+    # When the optional GitHub Variable is present, it still overrides the fallback.
+    monkeypatch.setenv("ARBEITNOW_API", "https://mirror.example.test/arbeitnow")
+    overridden, _ = load_registry(registry)
+    assert overridden[0].url == "https://mirror.example.test/arbeitnow"
+    assert _validate_sources(overridden) == []

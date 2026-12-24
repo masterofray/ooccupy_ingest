@@ -165,6 +165,8 @@ CREATE TABLE IF NOT EXISTS source_health (
     last_success_at     TIMESTAMPTZ,
     last_failure_at     TIMESTAMPTZ,
     last_http_status    INTEGER,
+    last_failure_class  VARCHAR(80),
+    circuit_cooldown_sec INTEGER NOT NULL DEFAULT 0,
     last_error           TEXT,
     last_etag           TEXT,
     last_modified       TEXT,
@@ -178,6 +180,8 @@ CREATE TABLE IF NOT EXISTS source_health (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE source_health ADD COLUMN IF NOT EXISTS last_latency_ms INTEGER;
+ALTER TABLE source_health ADD COLUMN IF NOT EXISTS last_failure_class VARCHAR(80);
+ALTER TABLE source_health ADD COLUMN IF NOT EXISTS circuit_cooldown_sec INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE source_health ADD COLUMN IF NOT EXISTS last_etag TEXT;
 ALTER TABLE source_health ADD COLUMN IF NOT EXISTS last_modified TEXT;
 ALTER TABLE source_health ADD COLUMN IF NOT EXISTS last_next_cursor TEXT;

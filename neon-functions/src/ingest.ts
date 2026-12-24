@@ -430,25 +430,31 @@ export async function postIngest(request: Request): Promise<Response> {
     const healthStatement = sql.query(
       `INSERT INTO source_health (
          source,consecutive_failures,last_attempt_at,last_success_at,last_failure_at,
-         last_http_status,last_error,items_last_success,last_latency_ms,circuit_open_until,
+         last_http_status,last_failure_class,circuit_cooldown_sec,last_error,items_last_success,last_latency_ms,circuit_open_until,
          last_etag,last_modified,last_next_cursor,last_pages_fetched,last_request_count,
          requests_day,requests_today
        )
-       SELECT source,CASE WHEN status='success' THEN 0 ELSE 1 END,NOW(),
-         CASE WHEN status='success' THEN NOW() ELSE NULL END,
-         CASE WHEN status='failure' THEN NOW() ELSE NULL END,
-         http_status,error,CASE WHEN status='success' THEN item_count ELSE 0 END,
-         latency_ms,NULL,etag,last_modified,next_cursor,pages_fetched,request_count,
+       SELECT source,CASE WHEN status IN ('success','empty') THEN 0 ELSE 1 END,NOW(),
+         CASE WHEN status IN ('success','empty') THEN NOW() ELSE NULL END,
+         CASE WHEN status IN ('failure','needs_human') THEN NOW() ELSE NULL END,
+         http_status,failure_class,circuit_cooldown_sec,error,
+         CASE WHEN status IN ('success','empty') THEN item_count ELSE 0 END,
+         latency_ms,
+         CASE WHEN status IN ('failure','needs_human') AND COALESCE(circuit_cooldown_sec,0)>0
+              THEN NOW() + (circuit_cooldown_sec * INTERVAL '1 second') ELSE NULL END,
+         etag,last_modified,next_cursor,pages_fetched,request_count,
          timezone('UTC',NOW())::date,request_count
        FROM UNNEST($1::text[],$2::text[],$3::integer[],$4::integer[],$5::text[],$6::integer[],
-                   $7::text[],$8::text[],$9::text[],$10::integer[],$11::integer[])
-         AS metric(source,status,item_count,latency_ms,error,http_status,etag,last_modified,next_cursor,pages_fetched,request_count)
+                   $7::text[],$8::text[],$9::text[],$10::integer[],$11::integer[],$12::text[],$13::integer[])
+         AS metric(source,status,item_count,latency_ms,error,http_status,etag,last_modified,next_cursor,pages_fetched,request_count,failure_class,circuit_cooldown_sec)
        ON CONFLICT (source) DO UPDATE SET
          consecutive_failures=CASE WHEN EXCLUDED.consecutive_failures=0 THEN 0 ELSE source_health.consecutive_failures+1 END,
          last_attempt_at=NOW(),
          last_success_at=CASE WHEN EXCLUDED.consecutive_failures=0 THEN NOW() ELSE source_health.last_success_at END,
          last_failure_at=CASE WHEN EXCLUDED.consecutive_failures=0 THEN source_health.last_failure_at ELSE NOW() END,
          last_http_status=COALESCE(EXCLUDED.last_http_status,source_health.last_http_status),
+         last_failure_class=CASE WHEN EXCLUDED.consecutive_failures=0 THEN NULL ELSE EXCLUDED.last_failure_class END,
+         circuit_cooldown_sec=CASE WHEN EXCLUDED.consecutive_failures=0 THEN 0 ELSE COALESCE(EXCLUDED.circuit_cooldown_sec,0) END,
          last_error=CASE WHEN EXCLUDED.consecutive_failures=0 THEN NULL ELSE EXCLUDED.last_error END,
          items_last_success=CASE WHEN EXCLUDED.consecutive_failures=0 THEN EXCLUDED.items_last_success ELSE source_health.items_last_success END,
          last_latency_ms=COALESCE(EXCLUDED.last_latency_ms,source_health.last_latency_ms),
@@ -461,6 +467,8 @@ export async function postIngest(request: Request): Promise<Response> {
          requests_day=timezone('UTC',NOW())::date,
          circuit_open_until=CASE
            WHEN EXCLUDED.consecutive_failures=0 THEN NULL
+           WHEN COALESCE(EXCLUDED.circuit_cooldown_sec,0)>0
+             THEN GREATEST(COALESCE(source_health.circuit_open_until,NOW()), NOW() + (EXCLUDED.circuit_cooldown_sec * INTERVAL '1 second'))
            WHEN source_health.consecutive_failures+1 >= 3 THEN NOW()+INTERVAL '30 minutes'
            ELSE source_health.circuit_open_until END,
          updated_at=NOW()`,
@@ -476,6 +484,8 @@ export async function postIngest(request: Request): Promise<Response> {
         sourceMetrics.map((item) => item.next_cursor ?? null),
         sourceMetrics.map((item) => item.pages_fetched ?? 0),
         sourceMetrics.map((item) => item.request_count ?? 0),
+        sourceMetrics.map((item) => item.failure_class ?? null),
+        sourceMetrics.map((item) => item.circuit_cooldown_sec ?? 0),
       ],
     );
 

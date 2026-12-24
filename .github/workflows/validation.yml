@@ -56,6 +56,9 @@ jobs:
         run: uv run pytest
 
       - name: Validate source registry
+        env:
+          # Optional override; the registry's static URL remains valid when this Variable is unset.
+          ARBEITNOW_API: ${{ vars.ARBEITNOW_API || 'https://www.arbeitnow.com/api/job-board-api' }}
         run: uv run python -m ooccupy_engine.source_admin validate
 
   neon-types:

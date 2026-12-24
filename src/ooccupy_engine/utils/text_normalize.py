@@ -14,6 +14,8 @@ __status__     = "Development"
 __created__    = "2026-11-24"
 __modified__   = "2026-12-03"
 
+import re
+
 from ..configs  import logger
 from .constants import (DEFAULT_REDACT_LIMIT,
                         DEFAULT_SLUG_LIMIT,
@@ -50,10 +52,16 @@ def normalize_title(title: str) -> str:
         return ""
 
 
+_JOOBLE_PATH_KEY_PATTERN = re.compile(
+    r"(?i)(https?://(?:[a-z]{2,3}\.)?jooble\.org/api/)[^/?#\s]+"
+)
+
+
 def redact_secrets(value: str, *, limit: int = DEFAULT_REDACT_LIMIT) -> str:
-    """Redact common API-token query params before logs/artifacts."""
+    """Redact common token query parameters and Jooble path credentials."""
     try:
         redacted = SECRET_QUERY_VALUE_PATTERN.sub(r"\1[REDACTED]", value or "")
+        redacted = _JOOBLE_PATH_KEY_PATTERN.sub(r"\1[REDACTED]", redacted)
         return redacted[:limit]
     except Exception:
         logger.exception("redact_secrets failed")

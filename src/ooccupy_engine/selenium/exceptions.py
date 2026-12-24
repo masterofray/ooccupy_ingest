@@ -30,5 +30,9 @@ class NavigationError(ScraperError):
     """Raised when page navigation or wait fails."""
 
 
+class AccessWallError(ScraperError):
+    """Raised for CAPTCHA, login, bot-defense, or explicit access-denial pages."""
+
+
 class ArtifactWriteError(ScraperError):
     """Raised when debug artifacts cannot be written."""

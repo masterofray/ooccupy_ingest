@@ -24,6 +24,7 @@ __modified__   = "2026-12-01"
 
 
 from .exceptions        import (ArtifactWriteError,
+                                AccessWallError,
                                 DriverSetupError,
                                 ElementExtractionError,
                                 NavigationError,
@@ -40,6 +41,7 @@ from .selenium_driver   import SeleniumScraper
 __all__ = ["SeleniumScraper",
            "ChromeDriverContext",
            "ScraperError",
+           "AccessWallError",
            "DriverSetupError",
            "ElementExtractionError",
            "NavigationError",

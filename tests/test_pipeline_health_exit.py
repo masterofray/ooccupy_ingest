@@ -39,7 +39,7 @@ def test_pipeline_returns_nonzero_when_all_sources_fail(monkeypatch) -> None:
     assert pipeline.main(["--dry-run"]) == 1
 
 
-def test_pipeline_returns_nonzero_for_partial_source_failure(monkeypatch) -> None:
+def test_pipeline_returns_zero_but_warns_for_partial_failure_when_coverage_met(monkeypatch) -> None:
     monkeypatch.setattr(
         pipeline.Settings,
         "from_env",
@@ -49,10 +49,38 @@ def test_pipeline_returns_nonzero_for_partial_source_failure(monkeypatch) -> Non
 
     def fake_asyncio_run(coroutine):
         coroutine.close()
-        return {"health_verdict": "DEGRADED_PARTIAL_SOURCE_FAILURE", "ingest_failed": False}
+        return {
+            "health_verdict": "DEGRADED_PARTIAL_SOURCE_FAILURE",
+            "ingest_failed": False,
+            "source_success_coverage": 0.8,
+            "minimum_source_coverage": 0.5,
+            "source_coverage_threshold_met": True,
+        }
 
     monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
 
+    assert pipeline.main(["--dry-run"]) == 0
+
+
+def test_pipeline_fails_partial_source_failure_when_coverage_below_threshold(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {
+            "health_verdict": "DEGRADED_PARTIAL_SOURCE_FAILURE",
+            "ingest_failed": False,
+            "source_success_coverage": 0.25,
+            "minimum_source_coverage": 0.5,
+            "source_coverage_threshold_met": False,
+        }
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
     assert pipeline.main(["--dry-run"]) == 3
 
 
@@ -71,3 +99,25 @@ def test_pipeline_returns_nonzero_when_no_source_was_polled(monkeypatch) -> None
     monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
 
     assert pipeline.main(["--dry-run"]) == 4
+
+
+def test_pipeline_returns_zero_for_human_review_when_independent_coverage_is_met(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {
+            "health_verdict": "DEGRADED_HUMAN_REVIEW",
+            "ingest_failed": False,
+            "source_success_coverage": 0.8,
+            "minimum_source_coverage": 0.5,
+            "source_coverage_threshold_met": True,
+        }
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
+    assert pipeline.main(["--dry-run"]) == 0

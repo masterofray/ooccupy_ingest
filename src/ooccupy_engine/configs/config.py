@@ -31,6 +31,7 @@ import re
 import yaml
 import configparser
 from pathlib     import Path
+from urllib.parse import urlsplit
 from typing      import Any, Literal
 from dataclasses import dataclass, field
 
@@ -313,6 +314,7 @@ class SourceConfig:
     usage_scope            : str              = "personal_digest"
     redistribution_allowed : bool             = False
     disabled_reason        : str | None       = None
+    configuration_error    : str | None       = None
     blocked_policy_states  : tuple[str, ...]  = ("blocked", "review_required", "unknown")
 
     @property
@@ -392,6 +394,10 @@ class Settings:
     http_timeout_sec: float          = 20.0
     http_concurrency: int            = 5
     http_retries    : int            = 3
+    min_successful_source_coverage: float = 0.50
+    permanent_source_cooldown_sec: int = 21_600
+    transient_source_cooldown_sec: int = 1_800
+    schema_source_cooldown_sec: int = 21_600
     batch_size      : int            = 50
     log_level       : str            = "INFO"
     source_defaults : SourceDefaults = field(default_factory=SourceDefaults)
@@ -464,6 +470,26 @@ class Settings:
         ini_retries     = _ini_int(parser, "http", "retries", 3)
         max_retries     = _ini_int(parser, "http", "max_retries", 3)
 
+        # Source-health policy is deliberately independent from HTTP retry
+        # behavior. A partial failure remains visible, but does not fail a run
+        # when successful provider coverage meets the configured threshold.
+        min_source_coverage = float(os.getenv(
+            "MIN_SUCCESSFUL_SOURCE_COVERAGE",
+            str(_ini_float(parser, "source_health", "min_successful_coverage", 0.50)),
+        ))
+        permanent_cooldown = int(os.getenv(
+            "PERMANENT_SOURCE_COOLDOWN_SEC",
+            str(_ini_int(parser, "source_health", "permanent_failure_cooldown_sec", 21_600)),
+        ))
+        transient_cooldown = int(os.getenv(
+            "TRANSIENT_SOURCE_COOLDOWN_SEC",
+            str(_ini_int(parser, "source_health", "transient_failure_cooldown_sec", 1_800)),
+        ))
+        schema_cooldown = int(os.getenv(
+            "SCHEMA_SOURCE_COOLDOWN_SEC",
+            str(_ini_int(parser, "source_health", "schema_failure_cooldown_sec", 21_600)),
+        ))
+
         http_timeout    = float(os.getenv("HTTP_TIMEOUT_SEC", str(ini_timeout)))
         raw_concurrency = int(os.getenv("HTTP_CONCURRENCY", str(ini_concurrency)))
         raw_retries     = int(os.getenv("HTTP_RETRIES", str(ini_retries)))
@@ -492,6 +518,10 @@ class Settings:
             http_timeout_sec = max(1.0, http_timeout),
             http_concurrency = min(max_concurrency, max(1, raw_concurrency)),
             http_retries     = min(max_retries, max(0, raw_retries)),
+            min_successful_source_coverage = min(1.0, max(0.0, min_source_coverage)),
+            permanent_source_cooldown_sec = min(604_800, max(60, permanent_cooldown)),
+            transient_source_cooldown_sec = min(86_400, max(0, transient_cooldown)),
+            schema_source_cooldown_sec = min(604_800, max(60, schema_cooldown)),
             batch_size       = max(min_batch, min(max_batch, raw_batch)),
             log_level        = resolved_log_level,
             source_defaults  = SourceDefaults.from_ini(parser),
@@ -586,8 +616,61 @@ def load_registry(
         url_env         = str(row["url_env"]) if row.get("url_env") else None
         environment_url = os.getenv(url_env, "").strip() if url_env else ""
         url             = environment_url or str(row.get("url", "")).strip()
+        adapter_name    = str(row.get("adapter", "")).strip().casefold()
+        configuration_error: str | None = None
         if not url.startswith(("http://", "https://")):
-            raise ValueError(f"Source {name!r} must have an absolute HTTP(S) url")
+            if adapter_name == "jooble":
+                # A malformed GitHub Secret must quarantine only Jooble, not
+                # prevent unrelated feeds from loading and running.
+                configuration_error = (
+                    "JOOBLE_API_URL must be a complete HTTPS regional endpoint "
+                    "in the form https://<country-host>.jooble.org/api/<key>."
+                )
+                url = str(row.get("url", "https://id.jooble.org/api/not-configured")).strip()
+            else:
+                raise ValueError(f"Source {name!r} must have an absolute HTTP(S) url")
+
+        if adapter_name == "jooble" and environment_url and configuration_error is None:
+            parsed_url = urlsplit(environment_url)
+            hosts = {
+                "ID": "id.jooble.org",
+                "GB": "uk.jooble.org",
+                "US": "jooble.org",
+                "DE": "de.jooble.org",
+                "FR": "fr.jooble.org",
+                "ES": "es.jooble.org",
+                "PL": "pl.jooble.org",
+                "NL": "nl.jooble.org",
+                "BR": "br.jooble.org",
+                "IN": "in.jooble.org",
+                "CA": "ca.jooble.org",
+                "AU": "au.jooble.org",
+            }
+            region_codes = [
+                str(code).upper() for code in row.get("country_codes", [])
+                if isinstance(code, str)
+            ]
+            expected_hosts = {hosts[code] for code in region_codes if code in hosts}
+            path_parts = [part for part in parsed_url.path.split("/") if part]
+            placeholder_key = len(path_parts) == 2 and path_parts[1].casefold() in {
+                "not-configured", "your_api_key", "api_key", "replace-me", "changeme"
+            }
+            if parsed_url.scheme != "https" or not parsed_url.hostname or parsed_url.username or parsed_url.password:
+                configuration_error = "JOOBLE_API_URL must use HTTPS and must not contain URL user-info."
+            elif expected_hosts and parsed_url.hostname.casefold() not in expected_hosts:
+                configuration_error = (
+                    "JOOBLE_API_URL host does not match this source's configured country. "
+                    f"Expected one of: {', '.join(sorted(expected_hosts))}."
+                )
+            elif not parsed_url.hostname.casefold().endswith("jooble.org"):
+                configuration_error = "JOOBLE_API_URL must use an official regional jooble.org host."
+            elif len(path_parts) != 2 or path_parts[0].casefold() != "api" or placeholder_key:
+                configuration_error = (
+                    "JOOBLE_API_URL must include the complete /api/<key> path; "
+                    "store the full regional URL in the JOOBLE_API_URL GitHub Secret."
+                )
+            elif parsed_url.query or parsed_url.fragment:
+                configuration_error = "JOOBLE_API_URL must not include a query string or fragment."
 
         # requires_env_all must be a list of non-empty strings.
         required_env     = row.get("requires_env")
@@ -614,7 +697,7 @@ def load_registry(
         if policy_status not in defaults.allowed_policy_states:
             raise ValueError(f"Source {name!r} has invalid policy_status {policy_status!r}")
 
-        enabled = bool(row.get("enabled", False)) and environment_ready
+        enabled = bool(row.get("enabled", False)) and environment_ready and configuration_error is None
         if policy_status in defaults.blocked_policy_states:
             enabled = False
 
@@ -704,6 +787,7 @@ def load_registry(
             disabled_reason        = (
                 str(row["disabled_reason"]) if row.get("disabled_reason") else None
             ),
+            configuration_error    = configuration_error,
             blocked_policy_states  = defaults.blocked_policy_states,
         ))
 
