@@ -58,6 +58,7 @@ from urllib.parse    import urljoin
 from collections.abc import Iterable, Mapping
 from ..configs       import logger
 from ..core          import JobRecord
+from ..utils.text_normalize import redact_secrets
 
 
 class NeonFailoverError(RuntimeError):
@@ -97,6 +98,7 @@ class NeonIngestionClient:
                  fallback_api_key           : str | None                      = None,
                  fallback_assistant_api_key : str | None                      = None,
                  timeout_sec                : float                           = 20.0,
+                 assistant_timeout_sec       : float                           = 120.0,
                  chunk_size                 : int                             = 50,
                  retries                    : int                             = 3,
                  transport                  : httpx.AsyncBaseTransport | None = None,
@@ -110,7 +112,8 @@ class NeonIngestionClient:
           fallback_base_url  Optional backup URL. Enables failover.
           fallback_api_key   Optional distinct API key for the backup.
           fallback_assistant_api_key  Optional distinct assistant key for the backup.
-          timeout_sec        Per-request timeout in seconds.
+          timeout_sec        Ingestion request timeout in seconds.
+          assistant_timeout_sec  Separate timeout for the expensive assistant digest POST.
           chunk_size         How many jobs go in one ingest batch (clamped 1..100).
           retries            How many retries per request (clamped 0..3).
           transport          Optional httpx transport. Used for offline tests (MockTransport).
@@ -133,6 +136,14 @@ class NeonIngestionClient:
         # Normalize base URL and clamp safe operational bounds.
         self.base_url   = base_url.strip().rstrip("/") + "/"
         self.last_failed_batches: list[str] = list()
+        self.last_batch_failures: list[dict[str, Any]] = list()
+        self.last_metadata_failure: dict[str, Any] | None = None
+        self.last_job_run_id: str | None = None
+        self.last_job_batch_count = 0
+        self.last_successful_job_batches = 0
+        self.last_metadata_persisted = False
+        self.last_metadata_expected = False
+        self.assistant_timeout_sec = max(20.0, min(300.0, float(assistant_timeout_sec)))
         self.chunk_size = max(1, min(100, int(chunk_size)))
         self.retries    = max(0, min(3, int(retries)))
 
@@ -293,6 +304,53 @@ class NeonIngestionClient:
         return urljoin(base, path.lstrip("/"))
 
     @staticmethod
+    def _safe_http_failure(exc: Exception) -> dict[str, Any]:
+        """Return actionable diagnostics without including URLs or credentials."""
+        details: dict[str, Any] = {
+            "exception_type": type(exc).__name__,
+            "error_message": type(exc).__name__,
+        }
+        if isinstance(exc, httpx.HTTPStatusError):
+            response = exc.response
+            details["status_code"] = response.status_code
+            details["error_message"] = f"HTTP {response.status_code} from Neon endpoint"
+            details["request_id"] = (
+                response.headers.get("x-request-id")
+                or response.headers.get("request-id")
+                or response.headers.get("cf-ray")
+            )
+            try:
+                body = response.json()
+            except Exception:
+                body = None
+            if isinstance(body, Mapping):
+                # Keep only operational fields. Never echo arbitrary server text,
+                # which can accidentally contain credentials or personal data.
+                error_value = body.get("error") or body.get("detail")
+                if isinstance(error_value, str):
+                    details["response_error"] = redact_secrets(error_value, limit=500)
+                sqlstate = body.get("sqlstate")
+                if isinstance(sqlstate, str) and len(sqlstate) <= 5:
+                    details["sqlstate"] = sqlstate
+                retryable = body.get("retryable")
+                if isinstance(retryable, bool):
+                    details["retryable"] = retryable
+                issues = body.get("issues")
+                if isinstance(issues, list):
+                    # Validation issues are useful, but bound and redact each item.
+                    details["issues"] = [redact_secrets(str(item), limit=240) for item in issues[:5]]
+            elif response.status_code >= 500:
+                details["response_error"] = "Server error response was not JSON"
+        elif isinstance(exc, httpx.TransportError):
+            # HTTPX exception strings may include the complete request URL.
+            # The class identifies ConnectTimeout/ReadTimeout/ConnectError safely.
+            details["transport_error"] = type(exc).__name__
+        else:
+            # Avoid echoing untrusted exception strings in artifacts/logs.
+            details["error_message"] = type(exc).__name__
+        return details
+
+    @staticmethod
     def _compute_backoff(attempt: int, response: httpx.Response | None = None) -> float:
         """Decide how long to sleep before the next retry.
 
@@ -336,7 +394,7 @@ class NeonIngestionClient:
 
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            if status >= 500 or status in {404, 408, 429} or (300 <= status < 400):
+            if status >= 500 or status in {404, 408, 425, 429} or (300 <= status < 400):
                 return True
             if status in {401, 403} and self._has_distinct_fallback_key:
                 return True
@@ -349,6 +407,8 @@ class NeonIngestionClient:
                                path         : str,
                                *,
                                target_label : str,
+                               retry_limit  : int | None = None,
+                               retry_transport: bool = True,
                                **kwargs     : Any) -> httpx.Response:
         """Perform one HTTP request with bounded retries.
 
@@ -358,7 +418,8 @@ class NeonIngestionClient:
           - Sleep _compute_backoff(attempt) between retries.
 
         NON-RETRYABLE:
-          - 4xx other than 429 (returned to caller as-is).
+          - 4xx other than 408, 425, and 429 (returned to caller as-is).
+          - 5xx responses with JSON retryable=false.
           - 3xx responses are converted into HTTPStatusError because
             follow_redirects is disabled by design.
 
@@ -372,7 +433,8 @@ class NeonIngestionClient:
         last_error: Exception | None = None
         url = self._endpoint(base_url, path)
 
-        for attempt in range(self.retries + 1):
+        max_retries = self.retries if retry_limit is None else max(0, min(3, int(retry_limit)))
+        for attempt in range(max_retries + 1):
             try:
                 response = await client.request(method, url, **kwargs)
 
@@ -384,35 +446,50 @@ class NeonIngestionClient:
                         response = response,
                     )
 
-                # Non-retryable (2xx or 4xx except 429): return immediately.
-                # 4xx bodies are logged so the caller can debug rejections.
-                if response.status_code < 500 and response.status_code != 429:
+                retry_status = response.status_code in {408, 425, 429} or response.status_code >= 500
+                if not retry_status:
                     if response.status_code >= 400:
                         logger.warning(
                             "Neon rejected request",
-                            extra={"target": target_label, "path": path,
-                                   "status": response.status_code, "body": response.text[:800]},
+                            extra={
+                                "target": target_label,
+                                "path": path,
+                                "status": response.status_code,
+                                "request_id": response.headers.get("x-request-id") or response.headers.get("cf-ray"),
+                            },
                         )
                     return response
 
-                # 429 or 5xx: log the server error body, then raise for retry.
-                logger.warning(
-                    "Neon returned an error response",
-                    extra={"target": target_label, "path": path,
-                           "status": response.status_code, "body": response.text[:300]},
-                )
+                # A 5xx response may explicitly state that retrying cannot help
+                # (for example, a non-retryable SQLSTATE). Honor that contract.
+                retryable_hint: bool | None = None
+                if response.status_code >= 500:
+                    try:
+                        payload = response.json()
+                        if isinstance(payload, Mapping) and isinstance(payload.get("retryable"), bool):
+                            retryable_hint = payload["retryable"]
+                    except Exception:
+                        pass
                 response.raise_for_status()
-                return response
+                if retryable_hint is False:
+                    return response
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 last_error = exc
                 resp       = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
 
                 retryable = (
-                    isinstance(exc, httpx.TransportError)
-                    or (resp is not None and (resp.status_code == 429 or resp.status_code >= 500))
+                    (isinstance(exc, httpx.TransportError) and retry_transport)
+                    or (resp is not None and (resp.status_code in {408, 425, 429} or resp.status_code >= 500))
                 )
+                if resp is not None and resp.status_code >= 500:
+                    try:
+                        payload = resp.json()
+                        if isinstance(payload, Mapping) and payload.get("retryable") is False:
+                            retryable = False
+                    except Exception:
+                        pass
 
-                if not retryable or attempt >= self.retries:
+                if not retryable or attempt >= max_retries:
                     break
 
                 delay = self._compute_backoff(attempt, resp)
@@ -441,6 +518,12 @@ class NeonIngestionClient:
           - The fallback receives the exact same kwargs, including the
             Idempotency-Key header, so the server-side dedupe still works.
         """
+        retry_limit = kwargs.pop("_retry_limit", None)
+        retry_transport = bool(kwargs.pop("_retry_transport", True))
+        request_timeout = kwargs.pop("_request_timeout", None)
+        allow_failover = bool(kwargs.pop("_allow_failover", True))
+        if request_timeout is not None:
+            kwargs["timeout"] = httpx.Timeout(float(request_timeout))
         try:
             return await self._send_with_retry(
                 self._client,
@@ -448,10 +531,12 @@ class NeonIngestionClient:
                 method,
                 path,
                 target_label = "primary",
+                retry_limit = retry_limit,
+                retry_transport = retry_transport,
                 **kwargs,
             )
         except (httpx.TransportError, httpx.HTTPStatusError) as primary_exc:
-            if not self._should_failover(primary_exc):
+            if not allow_failover or not self._should_failover(primary_exc):
                 raise
 
             assert self._fallback_client is not None and self.fallback_base_url is not None
@@ -459,8 +544,8 @@ class NeonIngestionClient:
                 "Primary Neon endpoint failed; failing over to secondary endpoint",
                 extra={
                     "path"             : path,
-                    "primary_error"    : f"{type(primary_exc).__name__}: {primary_exc}",
-                    "fallback_base_url": self.fallback_base_url,
+                    "primary_error_type": type(primary_exc).__name__,
+                    "fallback_host": httpx.URL(self.fallback_base_url).host if self.fallback_base_url else None,
                 },
             )
 
@@ -471,18 +556,20 @@ class NeonIngestionClient:
                     method,
                     path,
                     target_label = "fallback",
+                    retry_limit = retry_limit,
+                    retry_transport = retry_transport,
                     **kwargs,
                 )
             except Exception as fallback_exc:
                 logger.error(
                     "Both primary and fallback Neon endpoints failed",
                     extra={"path": path,
-                           "primary_error": str(primary_exc),
-                           "fallback_error": str(fallback_exc)},
+                           "primary_error_type": type(primary_exc).__name__,
+                           "fallback_error_type": type(fallback_exc).__name__},
                 )
                 raise NeonFailoverError(
                     f"Primary and fallback Neon requests failed for '{path}': "
-                    f"primary=({primary_exc}) | fallback=({fallback_exc})"
+                    f"primary={type(primary_exc).__name__}; fallback={type(fallback_exc).__name__}"
                 ) from fallback_exc
 
     @staticmethod
@@ -634,16 +721,10 @@ class NeonIngestionClient:
           2. Split jobs into self.chunk_size sized chunks.
              - If there are zero jobs, send ONE empty batch so metrics and
                errors still reach the server.
-          3. For each chunk:
-             - Generate a fresh UUID Idempotency-Key.
-             - Post jobs plus, only on batch 1, metrics and errors.
-             - If the batch fails, record it in self.last_failed_batches,
-               log, and keep going. One bad batch does not kill the run.
-          4. Return the list of per-batch results.
-
-        WHY ONLY BATCH 1 CARRIES METRICS AND ERRORS:
-          - Metrics and errors are counted once per run. Sending them with
-            every batch would multiply the counts on the server.
+          3. Post each job chunk independently with its own idempotency key.
+          4. Post source metrics/errors once in a separate metadata-only request.
+             A source-health schema failure can no longer reject the first job chunk.
+          5. Record job-batch failures and continue with later independent batches.
 
         USE CASE:
           results = await client.ingest_jobs(
@@ -659,65 +740,114 @@ class NeonIngestionClient:
           - A list of server response dicts, one per successful batch.
         """
         materialized = list(jobs)
-        metrics      = [dict(item) for item in source_metrics]
-        errors       = [dict(item) for item in source_errors]
-
+        metrics = [dict(item) for item in source_metrics]
+        errors = [dict(item) for item in source_errors]
         chunks = [
             materialized[start : start + self.chunk_size]
             for start in range(0, len(materialized), self.chunk_size)
-        ] or [list()]
-        responses: list[dict[str, Any]] = list()
+        ]
+        self.last_failed_batches = []
+        self.last_batch_failures = []
+        self.last_metadata_failure = None
+        self.last_job_run_id = None
+        self.last_job_batch_count = len(chunks)
+        self.last_successful_job_batches = 0
+        self.last_metadata_persisted = False
+        self.last_metadata_expected = bool(metrics or errors or not chunks)
+        responses: list[dict[str, Any]] = []
 
-        self.last_failed_batches = list()
-
-        for index, chunk in enumerate(chunks, start=1):
-            # One idempotency key per chunk. Same key on retry means no duplicates.
+        async def post_batch(
+            chunk: list[JobRecord], *, batch_index: int, include_metadata: bool = False
+        ) -> dict[str, Any] | None:
             idempotency_key = str(uuid4())
-
             payload = {
-                "run_trigger"   : run_trigger,
-                "jobs"          : [self._conform_payload(job.to_payload()) for job in chunk],
-                "source_metrics": metrics if index == 1 else list(),
-                "source_errors" : errors if index == 1 else list(),
+                "run_trigger": run_trigger,
+                "jobs": [self._conform_payload(job.to_payload()) for job in chunk],
+                "source_metrics": metrics if include_metadata else [],
+                "source_errors": errors if include_metadata else [],
             }
             try:
                 response = await self._request(
                     "POST",
                     "ingest",
-                    json    = payload,
-                    headers = {"Idempotency-Key": idempotency_key},
+                    json=payload,
+                    headers={"Idempotency-Key": idempotency_key},
                 )
                 response.raise_for_status()
-            except (httpx.HTTPError, NeonFailoverError, RuntimeError) as exc:
-                self.last_failed_batches.append(f"batch {index}/{len(chunks)}: {type(exc).__name__}")
-                logger.error(
-                    "Neon ingestion batch failed; continuing with remaining batches",
-                    extra={"batch": index, "batches": len(chunks), "error": str(exc)[:300]},
+                result = dict(self._parse_json_object(response, "ingest"))
+                if chunk:
+                    self.last_successful_job_batches += 1
+                    if result.get("run_id"):
+                        self.last_job_run_id = str(result["run_id"])
+                elif include_metadata:
+                    self.last_metadata_persisted = True
+                logger.info(
+                    "Neon source metadata batch completed" if include_metadata else "Neon ingestion batch completed",
+                    extra={
+                        "batch_type": "source_metadata" if include_metadata else "jobs",
+                        "batch": None if include_metadata else batch_index,
+                        "batches": None if include_metadata else len(chunks),
+                        "source_metrics": len(metrics) if include_metadata else None,
+                        "source_errors": len(errors) if include_metadata else None,
+                        "received": result.get("received", len(chunk)),
+                        "inserted": result.get("inserted", 0),
+                        "skipped_duplicates": result.get("skipped_duplicates", 0),
+                        "skipped_applied": result.get("skipped_applied", 0),
+                        "deleted_expired": result.get("deleted_expired", 0),
+                        "rejected_invalid": result.get("rejected_invalid", 0),
+                        "run_id": result.get("run_id"),
+                        "idempotent_replay": result.get("idempotent_replay", False),
+                    },
                 )
-                continue
-            result = dict(self._parse_json_object(response, "ingest"))
-            responses.append(result)
-            if result.get("rejected_invalid"):
-                logger.warning(
-                    "Neon rejected invalid jobs inside a batch (rest of the batch was stored)",
-                    extra={"batch": index, "rejected": result.get("rejected_invalid"),
-                           "samples": result.get("rejected_samples")},
-                )
-            logger.info(
-                "Neon ingestion batch completed",
-                extra={
-                    "batch"             : index,
-                    "batches"           : len(chunks),
-                    "received"          : result.get("received", len(chunk)),
-                    "inserted"          : result.get("inserted", 0),
-                    "skipped_duplicates": result.get("skipped_duplicates", 0),
-                    "skipped_applied"   : result.get("skipped_applied", 0),
-                    "deleted_expired"   : result.get("deleted_expired", 0),
-                    "rejected_invalid"  : result.get("rejected_invalid", 0),
-                    "run_id"            : result.get("run_id"),
-                    "idempotent_replay" : result.get("idempotent_replay", False),
-                },
-            )
+                if result.get("rejected_invalid"):
+                    logger.warning(
+                        "Neon rejected invalid jobs inside a batch (valid jobs were retained)",
+                        extra={"batch": batch_index, "rejected": result.get("rejected_invalid"),
+                               "samples": result.get("rejected_samples")},
+                    )
+                return result
+            except (httpx.HTTPError, NeonFailoverError, RuntimeError, ValueError) as exc:
+                detail = self._safe_http_failure(exc)
+                record = {
+                    "batch_type": "source_metadata" if include_metadata else "jobs",
+                    "payload_bytes": len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
+                    "source_metrics_count": len(metrics) if include_metadata else 0,
+                    "source_errors_count": len(errors) if include_metadata else 0,
+                    "batch": batch_index if not include_metadata else None,
+                    "batches": len(chunks) if not include_metadata else None,
+                    "job_count": len(chunk),
+                    "job_ids": [str(getattr(job, "id", "")) for job in chunk[:100]],
+                    "idempotency_key": idempotency_key,
+                    **detail,
+                }
+                if include_metadata:
+                    self.last_metadata_failure = record
+                    logger.error("Neon source metadata batch failed; job batches remain persisted", extra=record)
+                else:
+                    self.last_failed_batches.append(
+                        f"batch {batch_index}/{len(chunks)}: {detail.get('exception_type')}"
+                        + (f" HTTP {detail['status_code']}" if detail.get("status_code") else "")
+                    )
+                    self.last_batch_failures.append(record)
+                    logger.error("Neon job batch failed; continuing with remaining batches", extra=record)
+                return None
+
+        # Job records are posted independently from source-health metadata.
+        # Previously batch 1 carried the whole metadata envelope; a schema or
+        # health-write issue could therefore discard the first 50 jobs while
+        # later batches succeeded. Metadata is now a final, separate request.
+        for index, chunk in enumerate(chunks, start=1):
+            result = await post_batch(chunk, batch_index=index)
+            if result is not None:
+                responses.append(result)
+
+        if metrics or errors or not chunks:
+            # The metadata-only call also supports a legitimate zero-job run.
+            metadata_index = len(chunks) + 1 if chunks else 1
+            metadata_result = await post_batch([], batch_index=metadata_index, include_metadata=True)
+            if metadata_result is not None:
+                responses.append(metadata_result)
+
         return responses
 
     async def run_digest(self,
@@ -758,7 +888,18 @@ class NeonIngestionClient:
         }
         if run_id:
             body["run_id"] = run_id
-        response = await self._request("POST", "assistant/digest", json=body)
+        # Digest is a non-idempotent POST: the server may finish and persist
+        # after the client times out. Give it a larger configurable window and
+        # do not blindly replay it, which could create duplicate digest_runs.
+        response = await self._request(
+            "POST",
+            "assistant/digest",
+            json=body,
+            _request_timeout=self.assistant_timeout_sec,
+            _retry_limit=0,
+            _retry_transport=False,
+            _allow_failover=False,
+        )
         response.raise_for_status()
         result = dict(self._parse_json_object(response, "assistant/digest"))
         logger.info(
