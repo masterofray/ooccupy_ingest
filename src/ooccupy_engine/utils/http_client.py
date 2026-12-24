@@ -30,8 +30,10 @@ from .constants      import (ACCEPT_HEADER,
                              HARD_MAX_CONCURRENCY,
                              HARD_MAX_RETRIES,
                              HTTP_NOT_MODIFIED,
+                             MAX_RETRY_AFTER_SEC,
                              USER_AGENT,
                              is_retryable_status)
+from .http_retry import parse_retry_after
 
 SleepFn = Callable[[float], Awaitable[None]]
 
@@ -99,11 +101,15 @@ class AsyncHttpClient:
         auth               : httpx.Auth | tuple[str, str] | None = None,
         allow_not_modified : bool                                = False,
         request_tag        : str | None                          = None,
+        retry_min_interval_sec: float                           = 0.0,
     ) -> httpx.Response:
         """Send a request and retry network, 429, and 5xx failures only."""
         last_error : Exception | None = None
         target                        = urlsplit(url)
         host                          = target.hostname or "unknown"
+        # Provider credentials sometimes live in the URL path (Jooble is one
+        # example). Logs need only the host, never the path/query/user-info.
+        safe_url_label = f"{target.scheme}://{host}/[path-redacted]"
 
         for attempt in range(self._retries + 1):
             response : httpx.Response | None = None
@@ -118,7 +124,7 @@ class AsyncHttpClient:
                     logger.debug(
                         "HTTP %s %s (attempt %d/%d, host=%s)",
                         method.upper(),
-                        url,
+                        safe_url_label,
                         attempt + 1,
                         self._retries + 1,
                         host,
@@ -133,7 +139,7 @@ class AsyncHttpClient:
                     )
 
                 if allow_not_modified and response.status_code == HTTP_NOT_MODIFIED:
-                    logger.debug("HTTP 304 not modified for %s", url)
+                    logger.debug("HTTP 304 not modified for %s", safe_url_label)
                     return response
 
                 response.raise_for_status()
@@ -148,6 +154,18 @@ class AsyncHttpClient:
                 retryable  = isinstance(exc, httpx.TransportError) or is_retryable_status(
                     status
                 )
+                retry_after = (
+                    parse_retry_after(resp.headers.get("Retry-After"))
+                    if resp is not None else None
+                )
+                if retry_after is not None and retry_after > MAX_RETRY_AFTER_SEC:
+                    # Do not retry before a provider's longer Retry-After. The
+                    # source collector records this value as a circuit cooldown.
+                    retryable = False
+                    logger.warning(
+                        "HTTP retry deferred because provider Retry-After exceeds the bounded in-run wait",
+                        extra={"host": host, "status": status, "retry_after_sec": int(retry_after)},
+                    )
                 if not retryable or attempt >= self._retries:
                     logger.warning(
                         "HTTP request giving up: host=%s status=%s attempt=%d error=%s",
@@ -167,9 +185,15 @@ class AsyncHttpClient:
                         "delay_sec" : round(delay, 2),
                     },
                 )
-                await self._sleep(delay)
+                # Search POST endpoints such as Jooble are read-only, but their
+                # provider-specific pacing still applies between retry attempts.
+                await self._sleep(max(delay, max(0.0, float(retry_min_interval_sec))))
             except Exception as exc:  # defensive: never leak raw errors
-                logger.exception("Unexpected HTTP error for %s", url)
+                logger.error(
+                    "Unexpected HTTP transport error (host=%s, type=%s)",
+                    host,
+                    type(exc).__name__,
+                )
                 last_error = exc
                 break
 
