@@ -55,13 +55,28 @@ def normalize_title(title: str) -> str:
 _JOOBLE_PATH_KEY_PATTERN = re.compile(
     r"(?i)(https?://(?:[a-z]{2,3}\.)?jooble\.org/api/)[^/?#\s]+"
 )
+_BEARER_PATTERN = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}={0,2}")
+_BASIC_PATTERN = re.compile(r"(?i)\b(Basic\s+)[A-Za-z0-9+/]{8,}={0,2}")
+_AUTH_ASSIGNMENT_PATTERN = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|client_secret|token|secret|password|authorization)"
+    r"(\s*[:=]\s*)(?:Bearer\s+)?(['\"]?)([^\s,;&?#\"']{8,})"
+)
+_URL_USERINFO_PATTERN = re.compile(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@")
+_PROVIDER_TOKEN_PATTERN = re.compile(
+    r"(?i)\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b"
+)
 
 
 def redact_secrets(value: str, *, limit: int = DEFAULT_REDACT_LIMIT) -> str:
-    """Redact common token query parameters and Jooble path credentials."""
+    """Redact credential query values, auth headers, URL user-info and common API tokens."""
     try:
         redacted = SECRET_QUERY_VALUE_PATTERN.sub(r"\1[REDACTED]", value or "")
         redacted = _JOOBLE_PATH_KEY_PATTERN.sub(r"\1[REDACTED]", redacted)
+        redacted = _BEARER_PATTERN.sub(r"\1[REDACTED]", redacted)
+        redacted = _BASIC_PATTERN.sub(r"\1[REDACTED]", redacted)
+        redacted = _AUTH_ASSIGNMENT_PATTERN.sub(r"\1\2[REDACTED]", redacted)
+        redacted = _URL_USERINFO_PATTERN.sub(r"\1[REDACTED]@", redacted)
+        redacted = _PROVIDER_TOKEN_PATTERN.sub("[REDACTED]", redacted)
         return redacted[:limit]
     except Exception:
         logger.exception("redact_secrets failed")

@@ -121,3 +121,25 @@ def test_pipeline_returns_zero_for_human_review_when_independent_coverage_is_met
 
     monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
     assert pipeline.main(["--dry-run"]) == 0
+
+
+def test_pipeline_fails_when_any_neon_job_batch_was_not_persisted(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pipeline.Settings,
+        "from_env",
+        lambda: SimpleNamespace(log_level="INFO"),
+    )
+    monkeypatch.setattr(pipeline, "configure_logging", lambda _level: None)
+
+    def fake_asyncio_run(coroutine):
+        coroutine.close()
+        return {
+            "health_verdict": "HEALTHY",
+            "ingest_failed": True,
+            "source_success_coverage": 1.0,
+            "minimum_source_coverage": 0.5,
+            "source_coverage_threshold_met": True,
+        }
+
+    monkeypatch.setattr(pipeline.asyncio, "run", fake_asyncio_run)
+    assert pipeline.main(["--trigger", "manual"]) == 1

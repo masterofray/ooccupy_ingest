@@ -329,3 +329,32 @@ sources:
     overridden, _ = load_registry(registry)
     assert overridden[0].url == "https://mirror.example.test/arbeitnow"
     assert _validate_sources(overridden) == []
+
+
+
+def test_rss_shape_accepts_tolerantly_recovered_entries_but_rejects_unrecovered_xml() -> None:
+    from types import SimpleNamespace
+    import pytest
+    from ooccupy_engine.scrapers.rss_json import ResponseShapeError, _validate_rss_shape
+
+    source = SimpleNamespace(name="remoteyeah-all")
+    malformed = b"<rss><channel><item><title>Engineer</title><link>https://example.com/job</link></item><broken></channel>"
+
+    # A tolerant parser has already recovered a real item; don't discard it
+    # merely because ElementTree is stricter than feedparser.
+    _validate_rss_shape(malformed, source, parsed_count=1, status_code=200)
+
+    with pytest.raises(ResponseShapeError, match="no entries were recovered"):
+        _validate_rss_shape(malformed, source, parsed_count=0, status_code=200, content_type="application/rss+xml")
+
+    with pytest.raises(ResponseShapeError, match=r"content_type=application/rss\+xml"):
+        _validate_rss_shape(b"<rss><broken>", source, parsed_count=0, status_code=200, content_type="application/rss+xml")
+
+
+def test_rss_shape_accepts_utf8_bom_prefixed_feed() -> None:
+    from types import SimpleNamespace
+    from ooccupy_engine.scrapers.rss_json import _validate_rss_shape
+
+    source = SimpleNamespace(name="bom-feed")
+    payload = b"\xef\xbb\xbf<?xml version='1.0'?><rss><channel><item><title>Engineer</title></item></channel></rss>"
+    _validate_rss_shape(payload, source, parsed_count=1, status_code=200)

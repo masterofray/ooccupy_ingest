@@ -493,6 +493,7 @@ async def run_pipeline(
             assistant_api_key = settings.applier_api_key,          # noqa: E251
             fallback_base_url = fallback_url,                      # noqa: E251
             timeout_sec       = settings.http_timeout_sec,         # noqa: E251
+            assistant_timeout_sec = settings.neon_assistant_timeout_sec, # noqa: E251
             chunk_size        = settings.batch_size,               # noqa: E251
         )
         try:
@@ -725,24 +726,61 @@ async def run_pipeline(
                     source_errors  = errors,          # noqa: E251
                 )
             except Exception as exc:
-                safe_error = redact_secrets(str(exc))
-                logger.exception("Neon job ingestion failed; local artifacts preserved", extra={"error": safe_error})
-                errors.append({"source": "neon-ingest", "error": safe_error})
+                failure = client._safe_http_failure(exc)
+                logger.error(
+                    "Neon job ingestion failed; local artifacts preserved",
+                    extra={"failure": failure},
+                )
+                errors.append({
+                    "source": "neon-ingest",
+                    "error": str(failure.get("error_message") or type(exc).__name__),
+                })
                 ingest_failed = True
+
+            neon_report = {
+                "generated_at": datetime.now(UTC).isoformat(),
+                "job_batches_expected": client.last_job_batch_count,
+                "job_batches_succeeded": client.last_successful_job_batches,
+                "job_batches_failed": bool(client.last_failed_batches),
+                "job_batch_failures": client.last_batch_failures,
+                "metadata_expected": client.last_metadata_expected,
+                "metadata_persisted": client.last_metadata_persisted if client.last_metadata_expected else None,
+                "metadata_failure": client.last_metadata_failure,
+                "successful_job_run_id": client.last_job_run_id,
+                "successful_response_count": len(ingestion_metrics),
+                "inserted": sum(int(item.get("inserted", 0)) for item in ingestion_metrics),
+                "received": sum(int(item.get("received", 0)) for item in ingestion_metrics),
+            }
+            _write_json_artifact(
+                settings.artifacts_dir / "neon_ingest_report.json",
+                neon_report,
+                errors,
+                "neon_ingest_report",
+            )
 
             if client.last_failed_batches:
                 ingest_failed = True
                 summary_error = "; ".join(client.last_failed_batches)[:900]
-                logger.error("Some Neon ingestion batches failed", extra={"batches": client.last_failed_batches})
+                logger.error(
+                    "Some Neon job batches failed",
+                    extra={"batches": client.last_batch_failures},
+                )
                 errors.append({"source": "neon-ingest", "error": summary_error})
+
+            if client.last_metadata_failure is not None:
+                # Source metadata is important for health/circuit state but is
+                # deliberately isolated from job persistence. Keep the failure
+                # visible without reclassifying already persisted jobs as lost.
+                metadata_error = str(client.last_metadata_failure.get("error_message") or "Metadata upload failed")
+                logger.warning(
+                    "Neon source metadata was not persisted; job records remain available",
+                    extra={"failure": client.last_metadata_failure},
+                )
+                errors.append({"source": "neon-source-metadata", "error": metadata_error})
 
             if run_assistant and settings.applier_api_key:
                 try:
-                    run_id_val = (
-                        str(ingestion_metrics[-1].get("run_id"))
-                        if ingestion_metrics and ingestion_metrics[-1].get("run_id")
-                        else None
-                    )
+                    run_id_val = client.last_job_run_id
                     assistant_digest = await client.run_digest(
                         max_jobs       = max(1, min(150, digest_max_jobs)),  # noqa: E251
                         trigger_source = trigger,                            # noqa: E251
@@ -750,9 +788,19 @@ async def run_pipeline(
                         run_id         = run_id_val,                         # noqa: E251
                     )
                 except Exception as exc:
-                    safe_error = redact_secrets(str(exc))
-                    logger.exception("Neon applier digest failed", extra={"error": safe_error})
-                    errors.append({"source": "neon-assistant", "error": safe_error})
+                    assistant_failure = client._safe_http_failure(exc)
+                    logger.error(
+                        "Neon applier digest failed; job ingestion remains persisted",
+                        extra={
+                            "endpoint": "assistant/digest",
+                            "failure": assistant_failure,
+                            "timeout_sec": settings.neon_assistant_timeout_sec,
+                        },
+                    )
+                    errors.append({
+                        "source": "neon-assistant",
+                        "error": str(assistant_failure.get("error_message") or type(exc).__name__),
+                    })
             elif run_assistant:
                 logger.warning("APPLIER_API_KEY not set; ingestion completed without assistant digest")
 
@@ -909,6 +957,9 @@ async def run_pipeline(
             "server_skipped_duplicates"    : sum(int(item.get("skipped_duplicates", 0)) for item in ingestion_metrics), # noqa: E203
             "source_errors"                : len(errors),                                                              # noqa: E203
             "ingest_failed"                : ingest_failed,                                                            # noqa: E203
+            "neon_metadata_failed"         : bool(client and client.last_metadata_failure),                            # noqa: E203
+            "neon_job_batch_failures"      : len(client.last_batch_failures) if client else 0,                         # noqa: E203
+            "neon_ingest_report"           : str(settings.artifacts_dir / "neon_ingest_report.json") if client else None,
             "assistant_digest_id"          : assistant_digest.get("digest_id") if assistant_digest else None,          # noqa: E203
             "assistant_jobs_evaluated"     : assistant_digest.get("jobs_evaluated") if assistant_digest else None,     # noqa: E203
             "duration_ms"                  : duration_ms,                                                              # noqa: E203
@@ -938,8 +989,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 filters_path    = args.filters,          # noqa: E251
             )
         )
-    except Exception:
-        logger.exception("Pipeline execution failed")
+    except Exception as exc:
+        logger.error(
+            "Pipeline execution failed",
+            extra={
+                "exception_type": type(exc).__name__,
+                "error": redact_secrets(str(exc) or type(exc).__name__),
+            },
+        )
         return 1
 
     logger.info("Pipeline summary", extra=summary)

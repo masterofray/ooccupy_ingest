@@ -394,6 +394,7 @@ class Settings:
     http_timeout_sec: float          = 20.0
     http_concurrency: int            = 5
     http_retries    : int            = 3
+    neon_assistant_timeout_sec: float = 120.0
     min_successful_source_coverage: float = 0.50
     permanent_source_cooldown_sec: int = 21_600
     transient_source_cooldown_sec: int = 1_800
@@ -491,6 +492,10 @@ class Settings:
         ))
 
         http_timeout    = float(os.getenv("HTTP_TIMEOUT_SEC", str(ini_timeout)))
+        assistant_timeout = float(os.getenv(
+            "NEON_ASSISTANT_TIMEOUT_SEC",
+            str(_ini_float(parser, "neon", "assistant_timeout_sec", 120.0)),
+        ))
         raw_concurrency = int(os.getenv("HTTP_CONCURRENCY", str(ini_concurrency)))
         raw_retries     = int(os.getenv("HTTP_RETRIES", str(ini_retries)))
 
@@ -518,6 +523,7 @@ class Settings:
             http_timeout_sec = max(1.0, http_timeout),
             http_concurrency = min(max_concurrency, max(1, raw_concurrency)),
             http_retries     = min(max_retries, max(0, raw_retries)),
+            neon_assistant_timeout_sec = min(300.0, max(20.0, assistant_timeout)),
             min_successful_source_coverage = min(1.0, max(0.0, min_source_coverage)),
             permanent_source_cooldown_sec = min(604_800, max(60, permanent_cooldown)),
             transient_source_cooldown_sec = min(86_400, max(0, transient_cooldown)),
