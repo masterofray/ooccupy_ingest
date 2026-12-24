@@ -118,7 +118,13 @@ def _validate_json_shape(payload: Any, source: SourceConfig) -> int:
     return len(rows)
 
 
-def _validate_rss_shape(content: bytes, source: SourceConfig, parsed_count: int, status_code: int) -> None:
+def _validate_rss_shape(
+    content: bytes,
+    source: SourceConfig,
+    parsed_count: int,
+    status_code: int,
+    content_type: str | None = None,
+) -> None:
     """Separate a valid empty feed from malformed XML or parser drift."""
     if not content.strip():
         if status_code == 204:
@@ -127,7 +133,25 @@ def _validate_rss_shape(content: bytes, source: SourceConfig, parsed_count: int,
     try:
         root = ElementTree.fromstring(content)
     except ElementTree.ParseError as exc:
-        raise ResponseShapeError(f"{source.name} returned malformed RSS/Atom XML", status_code) from exc
+        # feedparser is deliberately tolerant of common publisher feed defects
+        # (for example, a stray unescaped ampersand). parse_rss has already run
+        # before this validator. If it recovered actual job entries, retain
+        # those records and surface a warning rather than discarding the feed.
+        # An empty parse still fails closed; malformed HTML/access pages cannot
+        # become successful empty feeds through this path.
+        if parsed_count > 0:
+            logger.warning(
+                "RSS parser recovered job entries from non-well-formed XML",
+                extra={"source": source.name, "parsed_jobs": parsed_count, "http_status": status_code},
+            )
+            return
+        line, column = getattr(exc, "position", (None, None))
+        content_type_label = (content_type or "unknown")[:120]
+        raise ResponseShapeError(
+            f"{source.name} returned malformed RSS/Atom XML and no entries were recovered "
+            f"(content_type={content_type_label}, bytes={len(content)}, line={line}, column={column})",
+            status_code,
+        ) from exc
     root_name = root.tag.rsplit("}", 1)[-1].casefold()
     if root_name not in {"rss", "feed", "rdf", "r:rdf"}:
         raise ResponseShapeError(f"{source.name} returned XML that is not an RSS/Atom feed", status_code)
@@ -367,14 +391,25 @@ class RssJsonScraper(BaseScraper):
                             response_payload = None
                             jobs.extend(page_jobs)
                             break
-                        stripped = response.content.lstrip()[:500].lower()
+                        prefix = response.content.lstrip()
+                        if prefix.startswith(b"\xef\xbb\xbf"):
+                            prefix = prefix[3:].lstrip()
+                        stripped = prefix[:500].lower()
                         if stripped and not stripped.startswith((b"<?xml", b"<rss", b"<feed", b"<rdf:rdf")):
                             sample = stripped.decode("utf-8", errors="ignore")
                             if _ACCESS_DENIAL_BODY.search(sample):
                                 raise AccessDeniedResponseError("provider returned an access-denial page instead of RSS", response.status_code)
-                            raise ResponseShapeError(f"{source.name} returned non-RSS content instead of XML feed", response.status_code)
+                            raise ResponseShapeError(
+                                f"{source.name} returned non-RSS content instead of XML feed "
+                                f"(content_type={response.headers.get('Content-Type', 'unknown')[:120]}, "
+                                f"bytes={len(response.content)})",
+                                response.status_code,
+                            )
                         page_jobs = parse_rss(response.content, source)
-                        _validate_rss_shape(response.content, source, len(page_jobs), response.status_code)
+                        _validate_rss_shape(
+                            response.content, source, len(page_jobs), response.status_code,
+                            response.headers.get("Content-Type"),
+                        )
                         response_payload: Any = None
                     else:
                         if response.status_code == 204:
