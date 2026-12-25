@@ -377,7 +377,7 @@ sources:
     enabled: true
     rate_limit_sec: 2.0
     poll_interval_sec: 86400
-    max_requests_per_day: 3
+    max_requests_per_day: 12
     category: community_hiring_thread
     remote_scope: mixed_remote_onsite
     attribution_name: Hacker News
@@ -554,7 +554,7 @@ sources:
     enabled: true
     rate_limit_sec: 5.0
     poll_interval_sec: 21600
-    max_requests_per_day: 24
+    max_requests_per_day: 48
     category: international_aggregator
     remote_scope: mixed_remote_onsite
     attribution_name: Findwork
@@ -613,7 +613,7 @@ sources:
     enabled: true
     rate_limit_sec: 5.0
     poll_interval_sec: 21600
-    max_requests_per_day: 24
+    max_requests_per_day: 48
     category: international_aggregator
     remote_scope: mixed_remote_onsite
     country_codes: [GB]
