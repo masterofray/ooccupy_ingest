@@ -633,6 +633,14 @@ def load_registry(
                     "in the form https://<country-host>.jooble.org/api/<key>."
                 )
                 url = str(row.get("url", "https://id.jooble.org/api/not-configured")).strip()
+            elif environment_url:
+                # Quarantine any source with a malformed url_env override so
+                # unrelated healthy feeds continue running.
+                configuration_error = (
+                    f"{url_env} must be an absolute HTTP(S) URL."
+                )
+                fallback_url = str(row.get("url", "")).strip()
+                url = fallback_url if fallback_url.startswith(("http://", "https://")) else "https://invalid.local/not-configured"
             else:
                 raise ValueError(f"Source {name!r} must have an absolute HTTP(S) url")
 
