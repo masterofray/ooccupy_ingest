@@ -188,6 +188,20 @@ def select_pollable_sources(
         else:
             remaining_requests = source.max_requests_per_day
 
+        if source.max_requests_per_day is not None and source.max_requests_per_day < reserved_requests:
+            logger.warning(
+                "Source daily quota is permanently below worst-case reserved requests "
+                "(max_requests_per_day=%d < reserved=%d; base=%d, max_retries=%d). "
+                "Raise max_requests_per_day or lower max_pages/max_queries.",
+                source.max_requests_per_day,
+                reserved_requests,
+                base_requests,
+                max_retries,
+                extra={"source": source.name},
+            )
+            skipped["daily_quota"].append(source.name)
+            continue
+
         if remaining_requests is not None and remaining_requests < reserved_requests:
             skipped["daily_quota"].append(source.name)
             continue
@@ -830,7 +844,12 @@ async def run_pipeline(
                 reason = source.disabled_reason or "Source is disabled in config/sources.yaml"
             elif source.name in skipped_status:
                 status = skipped_status[source.name]
-                reason = "Not polled due to backend circuit, interval, or daily request quota"
+                if status == "skipped_poll_interval":
+                    reason = f"Skipped by poll_interval_sec={source.poll_interval_sec}"
+                elif status == "skipped_daily_quota":
+                    reason = f"Skipped by daily request quota (max_requests_per_day={source.max_requests_per_day})"
+                else:
+                    reason = "Skipped by backend circuit breaker"
             elif metric.get("status") == "needs_human":
                 status = "needs_human"
                 reason = error_by_source.get(source.name) or str(metric.get("error", "Human review required"))
@@ -884,9 +903,23 @@ async def run_pipeline(
         ready_count = sum(1 for source in sources if source.request_ready)
         health_verdict = str(health_assessment["health_verdict"])
 
+        next_poll_candidates: list[datetime] = []
+        current_utc = datetime.now(UTC)
+        for src in sources:
+            if src.name in skipped_by_poll and src.poll_interval_sec > 0:
+                last_dt = _as_utc_timestamp(source_health.get(src.name, {}).get("last_attempt_at"))
+                if last_dt:
+                    from datetime import timedelta
+                    next_poll_candidates.append(last_dt + timedelta(seconds=src.poll_interval_sec))
+        earliest_next_poll_at = min(next_poll_candidates).isoformat() if next_poll_candidates else None
+
         diagnostics_payload = {
-            "generated_at": datetime.now(UTC).isoformat(),
+            "generated_at": current_utc.isoformat(),
             "health_verdict": health_verdict,
+            "sources_skipped_poll_interval": len(skipped_by_poll),
+            "sources_skipped_daily_quota": len(skipped_by_quota),
+            "sources_skipped_circuit": len(skipped_by_circuit),
+            "earliest_next_poll_at": earliest_next_poll_at,
             "profile_available": candidate_profile is not None,
             "profile_search_terms": list(profile_search_terms),
             "sources_configured": len(sources),
@@ -1050,7 +1083,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 5
     if summary.get("health_verdict") == "NO_SOURCES_POLLED":
-        logger.error("No source was polled (all were skipped or unavailable); inspect poll intervals and source diagnostics.")
+        logger.error(
+            "No source was polled (poll_interval=%d, daily_quota=%d, circuit=%d, config_failed=%d); "
+            "inspect poll intervals, quotas, and artifacts/source_diagnostics.json.",
+            int(summary.get("sources_skipped_poll_interval", 0) or 0),
+            int(summary.get("sources_skipped_daily_quota", 0) or 0),
+            int(summary.get("sources_quarantined", 0) or 0),
+            int(summary.get("sources_configuration_failed", 0) or 0),
+        )
         return 4
     return 1 if summary.get("ingest_failed") else 0
 

@@ -6,6 +6,11 @@ on:
       - master
     paths:
       - "neon-functions/**"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "neon-functions/**"
     types:
       - opened
       - reopened
@@ -410,6 +415,10 @@ jobs:
             HUMAN="$(jq -r '.sources_needs_human // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
             COVERAGE="$(jq -r '.source_success_coverage // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
             MIN_COVERAGE="$(jq -r '.minimum_source_coverage // 0.5' artifacts/source_diagnostics.json 2>/dev/null || echo 0.5)"
+            SKIP_POLL="$(jq -r '.sources_skipped_poll_interval // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            SKIP_QUOTA="$(jq -r '.sources_skipped_daily_quota // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            SKIP_CIRCUIT="$(jq -r '.sources_skipped_circuit // 0' artifacts/source_diagnostics.json 2>/dev/null || echo 0)"
+            NEXT_POLL="$(jq -r '.earliest_next_poll_at // "n/a"' artifacts/source_diagnostics.json 2>/dev/null || echo n/a)"
             echo "Source health: $HEALTH | ready=$READY | fetched=$FETCHED | failed=$FAILED"
             {
               echo "### OOCCupy source ingestion"
@@ -423,6 +432,10 @@ jobs:
               echo "| Sources needing human review | $HUMAN |"
               echo "| Successful source coverage | $COVERAGE |"
               echo "| Minimum required coverage | $MIN_COVERAGE |"
+              echo "| Skipped (poll interval) | $SKIP_POLL |"
+              echo "| Skipped (daily quota) | $SKIP_QUOTA |"
+              echo "| Skipped (circuit breaker) | $SKIP_CIRCUIT |"
+              echo "| Earliest next poll (UTC) | $NEXT_POLL |"
               if [[ "$FAILED" != "0" || "$HUMAN" != "0" ]]; then
                 echo "| Failure handling | Partial failure remains visible; healthy feeds continued |"
                 echo
