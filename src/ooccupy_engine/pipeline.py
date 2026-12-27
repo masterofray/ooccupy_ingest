@@ -886,6 +886,9 @@ async def run_pipeline(
                 "request_count": int(metric.get("request_count", 0)),
                 "pages_fetched": int(metric.get("pages_fetched", 0)),
                 "query_count": int(metric.get("query_count", 0)),
+                "endpoint_used": metric.get("endpoint_used"),
+                "fallback_used": bool(metric.get("fallback_used", False)),
+                "attempted_endpoints": list(metric.get("attempted_endpoints", [])),
             })
 
         attempted_rows = [row for row in source_rows if row["status"] in {"success", "empty_results", "failed", "needs_human"}]
