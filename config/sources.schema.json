@@ -305,6 +305,64 @@
           "source_group": {
             "type": "string",
             "minLength": 1
+          },
+          "fallback_endpoints": {
+            "type": "array",
+            "description": "Optional ordered list of verified fallback endpoints for the same provider, tried only on transient network or retryable HTTP failures.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "format": "uri",
+                  "pattern": "^https?://"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri",
+                      "pattern": "^https?://"
+                    },
+                    "type": {
+                      "enum": [
+                        "rss",
+                        "json"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "GET",
+                        "POST"
+                      ]
+                    },
+                    "adapter": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "response_path": {
+                      "type": "string"
+                    },
+                    "pagination": {
+                      "type": "object"
+                    },
+                    "params": {
+                      "type": "object"
+                    },
+                    "body": {
+                      "type": "object"
+                    },
+                    "headers": {
+                      "type": "object"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
           }
         },
         "additionalProperties": true

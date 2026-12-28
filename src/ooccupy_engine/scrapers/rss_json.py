@@ -28,6 +28,8 @@ __modified__   = "2026-12-01"
 import os
 import time
 import re
+from dataclasses import replace
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 import httpx
 import asyncio
@@ -57,6 +59,7 @@ from .rss_parsers   import (parse_rss,
                             _rss_published, 
                             _extract_company_from_title)  # noqa: F401
 from .auth          import _auth_for_source  # noqa: F401
+from ..utils.constants import is_retryable_status
 from ..utils.http_retry import parse_retry_after
 
 
@@ -238,6 +241,94 @@ def _has_recent_key(job: RawJob, recent_keys: set[RecentKey]) -> bool:
         return False
 
 
+def _safe_endpoint_label(url: str) -> str:
+    """Return a credential-safe endpoint label containing only scheme and host."""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "unknown").casefold()
+        scheme = (parsed.scheme or "https").casefold()
+        return f"{scheme}://{host}/[path-redacted]"
+    except Exception:
+        return "[invalid-endpoint]"
+
+
+def _is_transient_failover_error(exc: Exception) -> bool:
+    """Return True only when trying a verified fallback endpoint is appropriate.
+
+    Permanent errors (400/401/403/404/410/422, access denial, schema drift,
+    and configuration errors) never trigger endpoint fallback.
+    """
+    if isinstance(exc, (ResponseShapeError, AccessDeniedResponseError, ValueError)):
+        return False
+    if isinstance(exc, httpx.HTTPStatusError):
+        return is_retryable_status(exc.response.status_code)
+    if isinstance(exc, httpx.TransportError):
+        return True
+    return False
+
+
+def _build_candidate_sources(source: SourceConfig) -> list[SourceConfig]:
+    """Build ordered [primary, *valid_fallbacks] candidates for a source.
+
+    Jooble is strictly pinned to its configured country host and never gets
+    fallback endpoints.
+    """
+    candidates = [source]
+    if (source.adapter or "").strip().casefold() == "jooble":
+        return candidates
+    seen = {source.url.strip()}
+    for entry in getattr(source, "fallback_endpoints", ()) or ():
+        if not isinstance(entry, Mapping):
+            continue
+        cand_url = str(entry.get("url", "")).strip()
+        if not cand_url or cand_url in seen:
+            continue
+        if not cand_url.startswith(("http://", "https://")):
+            logger.warning(
+                "Skipping invalid fallback endpoint URL (must be HTTP/HTTPS)",
+                extra={"source": source.name},
+            )
+            continue
+        parsed = urlsplit(cand_url)
+        if not parsed.hostname or parsed.username or parsed.password:
+            logger.warning(
+                "Skipping invalid fallback endpoint URL (missing host or contains user-info)",
+                extra={"source": source.name},
+            )
+            continue
+        cand_type = str(entry.get("type", source.type)).strip().casefold()
+        if cand_type not in {"rss", "json"}:
+            logger.warning(
+                "Skipping fallback endpoint with unsupported type",
+                extra={"source": source.name, "endpoint": _safe_endpoint_label(cand_url)},
+            )
+            continue
+        cand_method = str(entry.get("method", "GET" if cand_type == "rss" else source.method)).strip().upper()
+        if cand_method not in {"GET", "POST"}:
+            logger.warning(
+                "Skipping fallback endpoint with unsupported method",
+                extra={"source": source.name, "endpoint": _safe_endpoint_label(cand_url)},
+            )
+            continue
+        seen.add(cand_url)
+        candidates.append(
+            replace(
+                source,
+                url=cand_url,
+                type=cand_type,  # type: ignore[arg-type]
+                method=cand_method,  # type: ignore[arg-type]
+                adapter=str(entry["adapter"]) if entry.get("adapter") else (None if cand_type == "rss" else source.adapter),
+                response_path=str(entry["response_path"]) if "response_path" in entry else (None if cand_type == "rss" else source.response_path),
+                pagination=dict(entry["pagination"]) if isinstance(entry.get("pagination"), Mapping) else ({"mode": "none"} if cand_type == "rss" else source.pagination),
+                params=dict(entry["params"]) if isinstance(entry.get("params"), Mapping) else ({} if cand_type == "rss" else source.params),
+                body=dict(entry["body"]) if isinstance(entry.get("body"), Mapping) else ({} if cand_type == "rss" else source.body),
+                headers=dict(entry["headers"]) if isinstance(entry.get("headers"), Mapping) else source.headers,
+                profile_query={} if cand_type == "rss" else source.profile_query,
+            )
+        )
+    return candidates
+
+
 class RssJsonScraper(BaseScraper):
     """Official API/RSS collection with validators, source-specific polling and pagination."""
 
@@ -251,6 +342,7 @@ class RssJsonScraper(BaseScraper):
     ) -> None:
         self.http        = http
         self.last_metrics: list[dict[str, Any]] = list()
+        self._last_attempts: dict[str, list[dict[str, Any]]] = dict()
         self.permanent_cooldown_sec = max(60, int(permanent_cooldown_sec))
         self.transient_cooldown_sec = max(0, int(transient_cooldown_sec))
         self.schema_cooldown_sec = max(60, int(schema_cooldown_sec))
@@ -266,6 +358,74 @@ class RssJsonScraper(BaseScraper):
             raise ValueError(f"{source.name} is not an RSS/JSON source")
         if not source.request_ready:
             raise RuntimeError(f"Source {source.name} is disabled by config, credentials, or policy gate")
+
+        candidates = _build_candidate_sources(source)
+        attempted_endpoints: list[dict[str, Any]] = []
+        self._last_attempts[source.name] = attempted_endpoints
+        last_exc: Exception | None = None
+
+        for idx, candidate in enumerate(candidates):
+            label = _safe_endpoint_label(candidate.url)
+            try:
+                jobs = await self._scrape_endpoint(
+                    candidate,
+                    recent_keys=recent_keys,
+                    source_state=source_state if idx == 0 else None,
+                    search_terms=search_terms,
+                )
+                attempted_endpoints.append({
+                    "endpoint": label,
+                    "status": "success" if jobs else "empty",
+                    "item_count": len(jobs),
+                })
+                if self.last_metrics and self.last_metrics[-1].get("source") == source.name:
+                    self.last_metrics[-1]["endpoint_used"] = label
+                    self.last_metrics[-1]["fallback_used"] = idx > 0
+                    self.last_metrics[-1]["attempted_endpoints"] = list(attempted_endpoints)
+                return jobs
+            except Exception as exc:
+                last_exc = exc
+                failure_class, safe_diagnostic, http_status, _ = _failure_details(
+                    candidate,
+                    exc,
+                    permanent_cooldown_sec=self.permanent_cooldown_sec,
+                    transient_cooldown_sec=self.transient_cooldown_sec,
+                    schema_cooldown_sec=self.schema_cooldown_sec,
+                )
+                attempted_endpoints.append({
+                    "endpoint": label,
+                    "status": "failure",
+                    "failure_class": failure_class,
+                    "http_status": http_status,
+                    "error": safe_diagnostic,
+                })
+                has_next = idx + 1 < len(candidates)
+                if has_next and _is_transient_failover_error(exc):
+                    next_label = _safe_endpoint_label(candidates[idx + 1].url)
+                    logger.warning(
+                        "Primary endpoint failed transiently; trying verified fallback endpoint",
+                        extra={
+                            "source": source.name,
+                            "endpoint": label,
+                            "next_endpoint": next_label,
+                            "failure_class": failure_class,
+                            "http_status": http_status,
+                        },
+                    )
+                    continue
+                raise
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(f"No valid endpoint candidate available for source {source.name}")
+
+    async def _scrape_endpoint(
+        self,
+        source: SourceConfig,
+        recent_keys: set[RecentKey] | None = None,
+        source_state: Mapping[str, Any] | None = None,
+        search_terms: Iterable[str] = (),
+    ) -> list[RawJob]:
 
         logger.debug("scrape start source=%s type=%s", source.name, source.type)
         started = time.perf_counter()
@@ -519,6 +679,7 @@ class RssJsonScraper(BaseScraper):
             return list(), list()
 
         self.last_metrics = list()
+        self._last_attempts = dict()
         states = source_states or dict()
         search_terms = tuple(search_terms)
         results = await asyncio.gather(
@@ -577,6 +738,9 @@ class RssJsonScraper(BaseScraper):
                         "latency_ms"   : None,
                         "request_count": self.http.request_count(source.name),
                         "pages_fetched": 0,
+                        "endpoint_used": None,
+                        "fallback_used": len(self._last_attempts.get(source.name, [])) > 1,
+                        "attempted_endpoints": list(self._last_attempts.get(source.name, [])),
                     })
                 except Exception as exc:
                     logger.debug("scrape_many failure-metric recording failed source=%s: %s", source.name, exc)

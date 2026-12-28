@@ -57,6 +57,13 @@ sources:
     source_group: himalayas
     adapter: himalayas
     url: https://himalayas.app/jobs/api/search
+    # Official RSS feed documented in this registry as himalayas-rss-legacy.
+    fallback_endpoints:
+      - url: https://himalayas.app/jobs/rss
+        type: rss
+        method: GET
+        pagination:
+          mode: none
     params:
       country: ID
       sort: recent
@@ -148,6 +155,13 @@ sources:
     source_group: jobicy
     adapter: jobicy
     url: https://jobicy.com/api/jobs
+    # Official RSS feed documented in this registry as jobicy-rss.
+    fallback_endpoints:
+      - url: https://jobicy.com/jobs/feed
+        type: rss
+        method: GET
+        pagination:
+          mode: none
     params:
       count: 100
       geo: apac,anywhere
@@ -447,7 +461,8 @@ sources:
     type: json
     source_group: jooble
     adapter: jooble
-    # Set JOOBLE_API_URL to the complete regional URL, e.g. https://id.jooble.org/api/<key>.
+    # Required secret format for country_codes [ID]: JOOBLE_API_URL=https://id.jooble.org/api/<your-key>
+    # Generic https://jooble.org/api/<key> or other country hosts are intentionally rejected.
     url: https://id.jooble.org/api/not-configured
     url_env: JOOBLE_API_URL
     requires_env: JOOBLE_API_URL

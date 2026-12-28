@@ -315,7 +315,9 @@ class SourceConfig:
     redistribution_allowed : bool             = False
     disabled_reason        : str | None       = None
     configuration_error    : str | None       = None
+    configuration_details  : dict[str, Any]   = field(default_factory=dict)
     blocked_policy_states  : tuple[str, ...]  = ("blocked", "review_required", "unknown")
+    fallback_endpoints     : tuple[dict[str, Any], ...] = ()
 
     @property
     def missing_environment(self) -> tuple[str, ...]:
@@ -559,6 +561,204 @@ def _resolve_source_defaults(
     return SourceDefaults.from_ini(_load_ini_parser(candidate_ini))
 
 
+JOOBLE_COUNTRY_HOSTS: dict[str, str] = {
+    "ID": "id.jooble.org",
+    "GB": "uk.jooble.org",
+    "US": "jooble.org",
+    "DE": "de.jooble.org",
+    "FR": "fr.jooble.org",
+    "ES": "es.jooble.org",
+    "PL": "pl.jooble.org",
+    "NL": "nl.jooble.org",
+    "BR": "br.jooble.org",
+    "IN": "in.jooble.org",
+    "CA": "ca.jooble.org",
+    "AU": "au.jooble.org",
+}
+
+
+def diagnose_jooble_url(
+    url: str | None,
+    country_codes: list[str] | tuple[str, ...] = (),
+    *,
+    source_name: str = "jooble",
+    env_var: str = "JOOBLE_API_URL",
+) -> tuple[str | None, dict[str, Any]]:
+    """Validate a Jooble regional endpoint URL and return safe structured diagnostics.
+
+    Never includes the full URL, path, query string, user-info, or API key.
+    """
+    region_codes = [
+        str(code).upper() for code in country_codes
+        if isinstance(code, str)
+    ]
+    expected_hosts = sorted({
+        JOOBLE_COUNTRY_HOSTS[code] for code in region_codes if code in JOOBLE_COUNTRY_HOSTS
+    })
+    expected_format = (
+        f"https://{expected_hosts[0]}/api/<your-key>"
+        if expected_hosts
+        else "https://<country-host>.jooble.org/api/<your-key>"
+    )
+    cleaned = (url or "").strip()
+    details: dict[str, Any] = {
+        "source": source_name,
+        "env_var": env_var,
+        "env_var_set": bool(cleaned),
+        "country_codes": region_codes,
+        "expected_hosts": expected_hosts,
+        "received_host": None,
+        "issue": None,
+        "failure_scope": "configuration",
+        "expected_format": expected_format,
+    }
+    if not cleaned:
+        details["issue"] = "missing_env"
+        return (
+            f"{env_var} is not set. Set {env_var}={expected_format} as a repository secret.",
+            details,
+        )
+    if not cleaned.startswith(("http://", "https://")):
+        details["issue"] = "missing_scheme"
+        return (
+            f"{env_var} must be a complete HTTPS regional endpoint "
+            f"in the form {expected_format}.",
+            details,
+        )
+    parsed_url = urlsplit(cleaned)
+    hostname = parsed_url.hostname.casefold() if parsed_url.hostname else None
+    details["received_host"] = hostname
+    path_parts = [part for part in parsed_url.path.split("/") if part]
+    placeholder_key = len(path_parts) == 2 and path_parts[1].casefold() in {
+        "not-configured", "your_api_key", "your-key", "api_key", "replace-me", "changeme"
+    }
+    if parsed_url.scheme != "https":
+        details["issue"] = "invalid_scheme"
+        return f"{env_var} must use HTTPS and must not contain URL user-info.", details
+    if not hostname:
+        details["issue"] = "invalid_host"
+        return f"{env_var} must include a valid regional jooble.org host ({expected_format}).", details
+    if parsed_url.username or parsed_url.password:
+        details["issue"] = "userinfo_not_allowed"
+        return f"{env_var} must use HTTPS and must not contain URL user-info.", details
+    if expected_hosts and hostname not in expected_hosts:
+        details["issue"] = "wrong_country_host"
+        return (
+            f"{env_var} host does not match this source's configured country "
+            f"(got host: {hostname}). "
+            f"Expected one of: {', '.join(expected_hosts)}. "
+            f"Set {env_var}={expected_format}.",
+            details,
+        )
+    if not hostname.endswith("jooble.org"):
+        details["issue"] = "invalid_host"
+        return f"{env_var} must use an official regional jooble.org host.", details
+    if len(path_parts) != 2 or path_parts[0].casefold() != "api":
+        details["issue"] = "malformed_path"
+        return (
+            f"{env_var} must include the complete /api/<key> path; "
+            f"store the full regional URL ({expected_format}) in the {env_var} GitHub Secret.",
+            details,
+        )
+    if placeholder_key:
+        details["issue"] = "placeholder_key"
+        return (
+            f"{env_var} must include the complete /api/<key> path with a real regional API key; "
+            f"store {expected_format} in the {env_var} GitHub Secret.",
+            details,
+        )
+    if parsed_url.query or parsed_url.fragment:
+        details["issue"] = "query_or_fragment_not_allowed"
+        return f"{env_var} must not include a query string or fragment.", details
+    details["failure_scope"] = None
+    return None, details
+
+
+def validate_jooble_url(
+    url: str,
+    country_codes: list[str] | tuple[str, ...] = (),
+) -> str | None:
+    """Validate a Jooble regional endpoint URL without ever leaking its API key.
+
+    Returns a safe error message if invalid, or None if the URL matches the
+    configured country and expected ``https://<host>.jooble.org/api/<key>`` shape.
+    """
+    error, _ = diagnose_jooble_url(url, country_codes)
+    return error
+
+
+def _validate_fallback_endpoints(
+    raw_fallbacks: Any,
+    *,
+    source_name: str,
+    adapter_name: str,
+    default_type: str,
+    default_method: str,
+    defaults: SourceDefaults,
+) -> tuple[tuple[dict[str, Any], ...], str | None]:
+    """Validate optional fallback_endpoints entries on a source row."""
+    if raw_fallbacks is None:
+        return (), None
+    if not isinstance(raw_fallbacks, list):
+        return (), f"Source {source_name!r} fallback_endpoints must be a list."
+    if adapter_name == "jooble" and raw_fallbacks:
+        return (), (
+            "Jooble does not support fallback endpoints because each key is "
+            "bound to a single country-specific jooble.org host."
+        )
+    validated: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_fallbacks):
+        if isinstance(entry, str):
+            candidate: dict[str, Any] = {"url": entry.strip()}
+        elif isinstance(entry, dict):
+            candidate = dict(entry)
+        else:
+            return (), (
+                f"Source {source_name!r} fallback_endpoints[{idx}] must be a "
+                "URL string or mapping."
+            )
+        cand_url = str(candidate.get("url", "")).strip()
+        if not cand_url.startswith(("http://", "https://")):
+            return (), (
+                f"Source {source_name!r} fallback_endpoints[{idx}].url must be "
+                "an absolute HTTP(S) URL."
+            )
+        parsed = urlsplit(cand_url)
+        if not parsed.hostname or parsed.username or parsed.password:
+            return (), (
+                f"Source {source_name!r} fallback_endpoints[{idx}].url must "
+                "have a valid host and no URL user-info."
+            )
+        cand_type = str(candidate.get("type", default_type)).strip().casefold()
+        if cand_type not in {"rss", "json"}:
+            return (), (
+                f"Source {source_name!r} fallback_endpoints[{idx}].type must be "
+                "'rss' or 'json'."
+            )
+        cand_method = str(candidate.get("method", default_method)).strip().upper()
+        if cand_method not in defaults.allowed_methods:
+            return (), (
+                f"Source {source_name!r} fallback_endpoints[{idx}].method must be "
+                f"one of {defaults.allowed_methods}."
+            )
+        pagination = candidate.get("pagination")
+        if pagination is not None and not isinstance(pagination, dict):
+            return (), (
+                f"Source {source_name!r} fallback_endpoints[{idx}].pagination "
+                "must be a mapping."
+            )
+        normalized: dict[str, Any] = {
+            "url": cand_url,
+            "type": cand_type,
+            "method": cand_method,
+        }
+        for key in ("adapter", "response_path", "pagination", "params", "body", "headers"):
+            if key in candidate and candidate[key] is not None:
+                normalized[key] = candidate[key]
+        validated.append(normalized)
+    return tuple(validated), None
+
+
 def load_registry(
     path    : Path,
     settings: Settings | None = None,
@@ -624,13 +824,16 @@ def load_registry(
         url             = environment_url or str(row.get("url", "")).strip()
         adapter_name    = str(row.get("adapter", "")).strip().casefold()
         configuration_error: str | None = None
+        configuration_details: dict[str, Any] = {}
         if not url.startswith(("http://", "https://")):
             if adapter_name == "jooble":
                 # A malformed GitHub Secret must quarantine only Jooble, not
                 # prevent unrelated feeds from loading and running.
-                configuration_error = (
-                    "JOOBLE_API_URL must be a complete HTTPS regional endpoint "
-                    "in the form https://<country-host>.jooble.org/api/<key>."
+                configuration_error, configuration_details = diagnose_jooble_url(
+                    environment_url,
+                    row.get("country_codes", []) if isinstance(row.get("country_codes", []), list) else [],
+                    source_name=name,
+                    env_var=url_env or "JOOBLE_API_URL",
                 )
                 url = str(row.get("url", "https://id.jooble.org/api/not-configured")).strip()
             elif environment_url:
@@ -645,46 +848,17 @@ def load_registry(
                 raise ValueError(f"Source {name!r} must have an absolute HTTP(S) url")
 
         if adapter_name == "jooble" and environment_url and configuration_error is None:
-            parsed_url = urlsplit(environment_url)
-            hosts = {
-                "ID": "id.jooble.org",
-                "GB": "uk.jooble.org",
-                "US": "jooble.org",
-                "DE": "de.jooble.org",
-                "FR": "fr.jooble.org",
-                "ES": "es.jooble.org",
-                "PL": "pl.jooble.org",
-                "NL": "nl.jooble.org",
-                "BR": "br.jooble.org",
-                "IN": "in.jooble.org",
-                "CA": "ca.jooble.org",
-                "AU": "au.jooble.org",
-            }
-            region_codes = [
-                str(code).upper() for code in row.get("country_codes", [])
-                if isinstance(code, str)
-            ]
-            expected_hosts = {hosts[code] for code in region_codes if code in hosts}
-            path_parts = [part for part in parsed_url.path.split("/") if part]
-            placeholder_key = len(path_parts) == 2 and path_parts[1].casefold() in {
-                "not-configured", "your_api_key", "api_key", "replace-me", "changeme"
-            }
-            if parsed_url.scheme != "https" or not parsed_url.hostname or parsed_url.username or parsed_url.password:
-                configuration_error = "JOOBLE_API_URL must use HTTPS and must not contain URL user-info."
-            elif expected_hosts and parsed_url.hostname.casefold() not in expected_hosts:
-                configuration_error = (
-                    "JOOBLE_API_URL host does not match this source's configured country. "
-                    f"Expected one of: {', '.join(sorted(expected_hosts))}."
-                )
-            elif not parsed_url.hostname.casefold().endswith("jooble.org"):
-                configuration_error = "JOOBLE_API_URL must use an official regional jooble.org host."
-            elif len(path_parts) != 2 or path_parts[0].casefold() != "api" or placeholder_key:
-                configuration_error = (
-                    "JOOBLE_API_URL must include the complete /api/<key> path; "
-                    "store the full regional URL in the JOOBLE_API_URL GitHub Secret."
-                )
-            elif parsed_url.query or parsed_url.fragment:
-                configuration_error = "JOOBLE_API_URL must not include a query string or fragment."
+            jooble_error, jooble_details = diagnose_jooble_url(
+                environment_url,
+                row.get("country_codes", []) if isinstance(row.get("country_codes", []), list) else [],
+                source_name=name,
+                env_var=url_env or "JOOBLE_API_URL",
+            )
+            if jooble_error is not None:
+                configuration_error = jooble_error
+                configuration_details = jooble_details
+                # Never retain a rejected secret-bearing URL on the SourceConfig.
+                url = str(row.get("url", "https://id.jooble.org/api/not-configured")).strip()
 
         # requires_env_all must be a list of non-empty strings.
         required_env     = row.get("requires_env")
@@ -706,6 +880,14 @@ def load_registry(
         if auth_env:
             environment_ready = environment_ready and bool(os.getenv(str(auth_env)))
 
+        if adapter_name == "jooble" and not environment_url and configuration_error is None:
+            _, configuration_details = diagnose_jooble_url(
+                "",
+                row.get("country_codes", []) if isinstance(row.get("country_codes", []), list) else [],
+                source_name=name,
+                env_var=url_env or "JOOBLE_API_URL",
+            )
+
         # Policy check must happen before enabled is finalized.
         policy_status = str(row.get("policy_status", defaults.policy_status))
         if policy_status not in defaults.allowed_policy_states:
@@ -721,6 +903,19 @@ def load_registry(
             raise ValueError(
                 f"Source {name!r} method must be one of {defaults.allowed_methods}"
             )
+
+        # Optional validated fallback endpoints for transient failures.
+        fallback_endpoints, fallback_error = _validate_fallback_endpoints(
+            row.get("fallback_endpoints"),
+            source_name=name,
+            adapter_name=adapter_name,
+            default_type=str(source_type),
+            default_method=method,
+            defaults=defaults,
+        )
+        if fallback_error is not None and configuration_error is None:
+            configuration_error = fallback_error
+            enabled = False
 
         # Pagination mode and max_pages checks.
         pagination = _as_mapping(row.get("pagination"), "pagination", name)
@@ -802,7 +997,9 @@ def load_registry(
                 str(row["disabled_reason"]) if row.get("disabled_reason") else None
             ),
             configuration_error    = configuration_error,
+            configuration_details  = configuration_details,
             blocked_policy_states  = defaults.blocked_policy_states,
+            fallback_endpoints     = fallback_endpoints,
         ))
 
     # tag_keywords: mapping of group name to list of casefolded search terms.

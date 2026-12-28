@@ -105,6 +105,8 @@ def _validate_sources(sources: list[SourceConfig]) -> list[str]:
     issues: list[str] = list()
     for source in sources:
         prefix = f"{source.name}: "
+        if source.configuration_error:
+            issues.append(prefix + source.configuration_error)
         if source.attribution_required and (not source.attribution_name or not source.attribution_url):
             issues.append(prefix + "attribution is required but attribution_name/attribution_url is incomplete")
         if source.type == "selenium":

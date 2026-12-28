@@ -492,7 +492,12 @@ async def run_pipeline(
         if source.configuration_error:
             logger.error(
                 "Source configuration rejected; source quarantined",
-                extra={"source": source.name, "failure_class": "configuration", "error": source.configuration_error},
+                extra={
+                    "source": source.name,
+                    "failure_class": "configuration",
+                    "error": source.configuration_error,
+                    "configuration_details": source.configuration_details or None,
+                },
             )
             errors.append({"source": source.name, "error": source.configuration_error})
 
@@ -875,6 +880,7 @@ async def run_pipeline(
                 "request_ready": bool(source.request_ready),
                 "policy_status": source.policy_status,
                 "configuration_error": source.configuration_error,
+                "configuration_details": source.configuration_details or None,
                 "missing_environment": missing,
                 "status": status,
                 "reason": reason,
@@ -886,6 +892,9 @@ async def run_pipeline(
                 "request_count": int(metric.get("request_count", 0)),
                 "pages_fetched": int(metric.get("pages_fetched", 0)),
                 "query_count": int(metric.get("query_count", 0)),
+                "endpoint_used": metric.get("endpoint_used"),
+                "fallback_used": bool(metric.get("fallback_used", False)),
+                "attempted_endpoints": list(metric.get("attempted_endpoints", [])),
             })
 
         attempted_rows = [row for row in source_rows if row["status"] in {"success", "empty_results", "failed", "needs_human"}]
@@ -1038,7 +1047,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("Neon ingestion failed; failing the run so the problem is visible")
         return 1
     if summary.get("health_verdict") == "DEGRADED_NO_READY_SOURCES":
-        logger.error("No job source is ready. Check artifacts/source_diagnostics.json and GitHub variables/secrets.")
+        logger.error(
+            "No job source is ready (config_failed=%d). Check artifacts/source_diagnostics.json and GitHub variables/secrets.",
+            int(summary.get("sources_configuration_failed", 0) or 0),
+        )
         return 1
     if summary.get("health_verdict") == "DEGRADED_ALL_SOURCES_FAILED":
         logger.error("Every attempted job source failed; this run must not report success.")
