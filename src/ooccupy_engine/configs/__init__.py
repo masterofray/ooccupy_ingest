@@ -15,7 +15,7 @@ import os
 from configparser import ConfigParser
 from pathlib import Path
 
-from .config import JOOBLE_COUNTRY_HOSTS, Settings, SourceConfig, SourceDefaults, load_registry, validate_jooble_url
+from .config import JOOBLE_COUNTRY_HOSTS, Settings, SourceConfig, SourceDefaults, diagnose_jooble_url, load_registry, validate_jooble_url
 from .jobapplyconf import (
     ApplicationConfig,
     BLOCKED_DOMAINS,
@@ -58,6 +58,7 @@ __all__ = [
     "DEFAULT_OPENROUTER_MODEL",
     "JOOBLE_COUNTRY_HOSTS",
     "OllamaAgentConfig",
+    "diagnose_jooble_url",
     "validate_jooble_url",
     "TelegramNotifyConfig",
     "load_telegram_notify_config",
