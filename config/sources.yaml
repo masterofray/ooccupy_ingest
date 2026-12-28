@@ -461,7 +461,8 @@ sources:
     type: json
     source_group: jooble
     adapter: jooble
-    # Set JOOBLE_API_URL to the complete regional URL, e.g. https://id.jooble.org/api/<key>.
+    # Required secret format for country_codes [ID]: JOOBLE_API_URL=https://id.jooble.org/api/<your-key>
+    # Generic https://jooble.org/api/<key> or other country hosts are intentionally rejected.
     url: https://id.jooble.org/api/not-configured
     url_env: JOOBLE_API_URL
     requires_env: JOOBLE_API_URL
