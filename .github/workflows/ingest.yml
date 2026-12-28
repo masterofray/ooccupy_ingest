@@ -365,6 +365,7 @@ jobs:
               echo "  $var: [EMPTY]"
             fi
           done
+          echo "  Expected JOOBLE_API_URL format (ID source): https://id.jooble.org/api/<your-key>"
 
       - name: Run scraping and ingestion pipeline
         env:
@@ -439,7 +440,7 @@ jobs:
               if [[ "$FAILED" != "0" || "$HUMAN" != "0" ]]; then
                 echo "| Failure handling | Partial failure remains visible; healthy feeds continued |"
                 echo
-                jq -r '.sources[] | select(.status == "failed" or .status == "invalid_configuration" or .status == "needs_human") | "- `\(.name)`: \(.status) / \(.failure_class // .configuration_error // "human-review")"' artifacts/source_diagnostics.json 2>/dev/null || true
+                jq -r '.sources[] | select(.status == "failed" or .status == "invalid_configuration" or .status == "needs_human") | "- `\(.name)`: \(.status) / \(.failure_class // .configuration_error // "human-review")" + (if .configuration_details then " (issue=\(.configuration_details.issue // "unknown"), env_set=\(.configuration_details.env_var_set // false), expected=\((.configuration_details.expected_hosts // []) | join(",")), received_host=\(.configuration_details.received_host // "none"))" else "" end)' artifacts/source_diagnostics.json 2>/dev/null || true
               fi
               echo
               echo "See source_diagnostics.json for per-source status, failure class, cooldown, and missing environment-variable names."
