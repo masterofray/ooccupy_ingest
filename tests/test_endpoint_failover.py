@@ -278,3 +278,74 @@ async def test_healthy_source_continues_when_another_source_fails_all_endpoints(
     down_metric = next(m for m in scraper.last_metrics if m["source"] == "down-source")
     assert down_metric["fallback_used"] is True
     assert len(down_metric["attempted_endpoints"]) == 2
+
+
+def test_diagnose_jooble_url_generic_and_missing_details() -> None:
+    from ooccupy_engine.configs import diagnose_jooble_url
+
+    err_ok, det_ok = diagnose_jooble_url("https://id.jooble.org/api/real-key-999", ["ID"])
+    assert err_ok is None
+    assert det_ok["env_var_set"] is True
+    assert det_ok["expected_hosts"] == ["id.jooble.org"]
+    assert det_ok["received_host"] == "id.jooble.org"
+    assert det_ok["issue"] is None
+    assert det_ok["failure_scope"] is None
+    assert "real-key-999" not in str(det_ok)
+
+    secret = "generic-secret-abc"
+    err_gen, det_gen = diagnose_jooble_url(f"https://jooble.org/api/{secret}", ["ID"])
+    assert err_gen is not None
+    assert "got host: jooble.org" in err_gen
+    assert "id.jooble.org" in err_gen
+    assert "https://id.jooble.org/api/<your-key>" in err_gen
+    assert det_gen["issue"] == "wrong_country_host"
+    assert det_gen["received_host"] == "jooble.org"
+    assert det_gen["expected_hosts"] == ["id.jooble.org"]
+    assert det_gen["country_codes"] == ["ID"]
+    assert det_gen["failure_scope"] == "configuration"
+    assert secret not in err_gen
+    assert secret not in str(det_gen)
+
+    err_missing, det_missing = diagnose_jooble_url("", ["ID"])
+    assert err_missing is not None
+    assert det_missing["env_var_set"] is False
+    assert det_missing["issue"] == "missing_env"
+    assert det_missing["failure_scope"] == "configuration"
+
+
+def test_missing_jooble_env_sets_safe_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JOOBLE_API_URL", raising=False)
+    sources, _ = load_registry(Path("config/sources.yaml"))
+    jooble = next(src for src in sources if src.name == "jooble")
+    assert jooble.request_ready is False
+    assert "JOOBLE_API_URL" in jooble.missing_environment
+    assert jooble.configuration_details["env_var_set"] is False
+    assert jooble.configuration_details["expected_hosts"] == ["id.jooble.org"]
+    assert jooble.configuration_details["issue"] == "missing_env"
+    assert jooble.configuration_details["failure_scope"] == "configuration"
+
+
+def test_workflow_and_catalog_jooble_config_consistency() -> None:
+    sources, _ = load_registry(Path("config/sources.yaml"))
+    jooble = next(src for src in sources if src.name == "jooble")
+    assert jooble.country_codes == ["ID"]
+    assert jooble.url_env == "JOOBLE_API_URL"
+    assert jooble.requires_env == "JOOBLE_API_URL"
+
+    workflow_text = Path(".github/workflows/ingest.yml").read_text(encoding="utf-8")
+    assert workflow_text.count("JOOBLE_API_URL        : ${{ secrets.JOOBLE_API_URL }}") == 2
+    assert "https://id.jooble.org/api/<your-key>" in workflow_text
+    assert "configuration_details.expected_hosts" in workflow_text
+
+
+def test_zero_ready_sources_with_config_failure_is_not_success() -> None:
+    from ooccupy_engine.pipeline import assess_source_health
+
+    assessment = assess_source_health(
+        ready_count=0,
+        attempted_rows=[{"status": "invalid_configuration"}],
+        raw_job_count=0,
+    )
+    assert assessment["health_verdict"] == "DEGRADED_NO_READY_SOURCES"
+    assert assessment["sources_configuration_failed"] == 1
+    assert assessment["source_coverage_threshold_met"] is False
