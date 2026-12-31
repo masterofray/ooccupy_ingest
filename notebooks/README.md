@@ -9,7 +9,7 @@ The older `ooccupy_agentic.ipynb` is not the notebook targeted by the current sc
 
 ## 1. Open the correct notebook
 
-1. Upload or open `notebooks/ooccupy_agentic_vllm.ipynb` in Google Colab or Kaggle.
+1. Upload or open `notebooks/ooccupy_agentic_vllm.ipynb` in Google Colab or Kaggle. In colab, you can open this [link](https://colab.research.google.com/drive/1zW7zS7xzoArVtoOu9Vcx_g4J4JCJprKn).
 2. In Google Colab, choose a runtime with a GPU when one is available. The notebook can auto-detect CPU/GPU, but larger models require more VRAM.
 3. Read the introductory Markdown cells and configure the first settings cell before running the notebook from top to bottom.
 4. Do not run the older notebook by mistake when your scheduled `COLAB_URL` points to the vLLM notebook.
