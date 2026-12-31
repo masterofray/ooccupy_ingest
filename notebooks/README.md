@@ -20,7 +20,7 @@ Add secrets using the Colab **Secrets** panel (key icon) and enable notebook acc
 
 | Secret | Required? | Purpose |
 |---|---|---|
-| `OLLAMA_GATEWAY_TOKEN` | Yes | Bearer token protecting the authenticated OOCCupy gateway. The same value is supplied to GitHub Actions as `OLLAMA_API_KEY`. |
+| `VLLM_GATEWAY_TOKEN` | Yes | Bearer token protecting the authenticated OOCCupy gateway. The same value is supplied to GitHub Actions as `OLLAMA_API_KEY`. |
 | `NGROK_AUTHTOKEN` | Recommended | Primary public tunnel provider. |
 | `ZROK2_ENABLE_TOKEN` | Recommended | Secondary public tunnel provider. |
 | `GH_VARIABLE_TOKEN` | Optional | Fine-grained GitHub token for updating the repository Actions variable `OLLAMA_BASE_URL`. |
@@ -37,7 +37,7 @@ The notebook binds the inference server to loopback and exposes only the authent
 Configure these GitHub Actions values:
 
 - Repository variable `OLLAMA_BASE_URL`: the printed public gateway URL (no `/api/chat` suffix).
-- Repository secret `OLLAMA_API_KEY`: the exact same value as notebook secret `OLLAMA_GATEWAY_TOKEN`.
+- Repository secret `OLLAMA_API_KEY`: the exact same value as notebook secret `VLLM_GATEWAY_TOKEN`.
 - Repository variable `OLLAMA_MODEL`: the active model identifier printed by the notebook, if your workflow uses it.
 
 The OOCCupy agentic client appends the native Ollama-compatible `/api/chat` and health paths as appropriate. Do not paste `/api/chat` into `OLLAMA_BASE_URL`.
@@ -62,14 +62,14 @@ For Windows + WSL scheduling instructions, see [`scheduling/INSTRUCTION.md`](sch
 | ngrok is skipped | Add `NGROK_AUTHTOKEN` to Colab/Kaggle Secrets and enable notebook access. Check the ngrok account's reserved domain setting if one is configured. |
 | zrok is skipped | Add `ZROK2_ENABLE_TOKEN`. If using a reserved name, verify it is available and allowed by the zrok account. |
 | Cloudflare is selected | ngrok and zrok were unavailable or failed the authenticated health check. Inspect the tunnel logs earlier in the notebook. |
-| Gateway returns HTTP 401 | The client token must match `OLLAMA_GATEWAY_TOKEN` in the notebook and `OLLAMA_API_KEY` in GitHub Actions. |
+| Gateway returns HTTP 401 | The client token must match `VLLM_GATEWAY_TOKEN` in the notebook and `OLLAMA_API_KEY` in GitHub Actions. |
 | Gateway is reachable but model check fails | Confirm the selected model completed its download/startup and that `OLLAMA_MODEL` exactly matches the active model identifier. |
 | GitHub Actions uses an old URL | Start the notebook, wait for the tunnel/model checks to pass, then update `OLLAMA_BASE_URL` or enable the optional GitHub variable update. |
 
 ## 6. Security and operational notes
 
 - Never expose the inference server directly on `0.0.0.0`; the tunnel must terminate at the authenticated gateway.
-- Do not print or commit `OLLAMA_GATEWAY_TOKEN`, ngrok/zrok tokens, GitHub tokens, or SMTP credentials.
+- Do not print or commit `VLLM_GATEWAY_TOKEN`, ngrok/zrok tokens, GitHub tokens, or SMTP credentials.
 - A Colab/Kaggle runtime can disconnect or be reclaimed. The public URL is usable only while its runtime and tunnel are alive.
 - Review the notebook's runtime/model controls before choosing a model. Free-tier memory limits vary, and a model that is too large may fail to load or restart the runtime.
 - The watchdog provides monitoring, not a guarantee of continuous uptime.
