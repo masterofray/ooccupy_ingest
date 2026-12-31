@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 import yaml
 
 from ooccupy_engine.configs import Settings, SourceConfig, load_registry
@@ -160,13 +162,15 @@ def test_workflow_maps_careerjet_ip_secret_and_scheduler_targets_vllm_notebook()
     assert ':-ooccupy_agentic_vllm.ipynb' in shell
     assert "COLAB_NOTEBOOK_FILE='ooccupy_agentic_vllm.ipynb'" in powershell
 
-    notebook = __import__("json").loads(Path("notebooks/ooccupy_agentic_vllm.ipynb").read_text(encoding="utf-8"))
-    settings_cell = "".join(notebook["cells"][10]["source"])
-    defaults_cell = "".join(notebook["cells"][68]["source"])
-    helper_cell = "".join(notebook["cells"][74]["source"])
-    assert "TUNNEL_ORDER = 'ngrok,zrok,cloudflare'" in settings_cell
-    assert "DEFAULT_TUNNEL_ORDER   = ['ngrok', 'zrok', 'cloudflare']" in defaults_cell
-    assert "priority_order   = ('ngrok', 'zrok', 'cloudflare')" in helper_cell
+    notebook = json.loads(Path("notebooks/ooccupy_agentic_vllm.ipynb").read_text(encoding="utf-8"))
+    code_cells = [
+        "".join(cell.get("source", []))
+        for cell in notebook["cells"]
+        if cell.get("cell_type") == "code"
+    ]
+    assert any("TUNNEL_ORDER = 'ngrok,zrok,cloudflare'" in cell for cell in code_cells)
+    assert any("DEFAULT_TUNNEL_ORDER   = ['ngrok', 'zrok', 'cloudflare']" in cell for cell in code_cells)
+    assert any("priority_order   = ('ngrok', 'zrok', 'cloudflare')" in cell for cell in code_cells)
 
 
 class _SequenceMockHttp(_MockHttp):
