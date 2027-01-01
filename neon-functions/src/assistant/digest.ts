@@ -13,11 +13,12 @@ __________________________________________
 
 import { aiAvailable, generateWithFallback, parseJsonCompletion } from "../ai/index.js";
 import { jsonResponse } from "../auth.js";
-import { assessJob } from "../assistant-matching/index.js";
+import { assessJob, type JobForMatch, type MatchAssessment } from "../assistant-matching/index.js";
 import { getSql } from "../db.js";
 import {
   answerSchema, applicationSchema, autofillSchema, bootstrapSchema, digestSchema,
   factsSchema, jobActionSchema, materialsSchema, matchSchema, profileSchema, documentIngestSchema,
+} from "../assistant-schema.js";
 
 import { aiMatchToAssessment, escapeHtml, JOB_COLUMNS, persistAssessment, readJsonBody, readProfile, safeError, safePositiveInt, SECURITY_GUARD, type QueryRow } from "./shared.js";
 
