@@ -18,6 +18,7 @@ import { canonicalizeJobUrl, jobIdFromUrl, normalizeCompanyKey, normalizeRoleKey
 import {
   answerSchema, applicationSchema, autofillSchema, bootstrapSchema, digestSchema,
   factsSchema, jobActionSchema, materialsSchema, matchSchema, profileSchema, documentIngestSchema,
+} from "../assistant-schema.js";
 
 import { JOB_COLUMNS, readJob, readJsonBody, type QueryRow } from "./shared.js";
 
