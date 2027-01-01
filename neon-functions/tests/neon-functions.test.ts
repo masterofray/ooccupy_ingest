@@ -1,8 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 import { aiAvailable, parseJsonCompletion } from "../src/ai/index.js";
+import { isRetryableSqlState, parseIntSafe } from "../src/ingest/index.js";
 import { assessJob, type CandidateProfile, type JobForMatch } from "../src/assistant-matching/index.js";
 import { autofillSchema, profileSchema } from "../src/assistant-schema.js";
 import { compareJobsSchema, interviewCreateSchema } from "../src/assistant-workflow-schema.js";
@@ -200,10 +201,21 @@ describe("ai helpers", () => {
 });
 describe("ingest SQL guardrails", () => {
   it("never nests a data-modifying WITH inside a CTE (PostgreSQL SQLSTATE 0A000)", () => {
-    const source = readFileSync(new URL("../../src/ingest.ts", import.meta.url), "utf8");
+    const ingestDir = new URL("../../src/ingest/", import.meta.url);
+    const tsFiles = readdirSync(ingestDir).filter((name) => name.endsWith(".ts"));
+    const source = tsFiles.map((name) => readFileSync(new URL(name, ingestDir), "utf8")).join("\n");
     // A CTE body that itself starts with WITH may not contain DELETE/INSERT/UPDATE.
     const nested = /\bAS\s*\(\s*WITH\b[\s\S]*?\b(DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b/i;
     assert.equal(nested.test(source), false, "Move data-modifying CTEs to the top-level WITH list");
+  });
+
+  it("classifies retryable SQLSTATE codes and safely parses numeric metrics", () => {
+    assert.equal(isRetryableSqlState("40001"), true);
+    assert.equal(isRetryableSqlState("40P01"), true);
+    assert.equal(isRetryableSqlState("08006"), true);
+    assert.equal(isRetryableSqlState("23505"), false);
+    assert.equal(parseIntSafe("42.9"), 42);
+    assert.equal(parseIntSafe(Number.NaN), 0);
   });
 });
 
