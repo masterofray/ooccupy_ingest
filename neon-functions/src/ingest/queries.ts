@@ -3,175 +3,29 @@ __________________________________________
 author     = "Aryanto"
 copyright  = "Copyright 2026, Masterofray/OOccupy"
 credits    = ["aryanto"]
-version    = "1.2.1"
+version    = "1.3.0"
 email      = "aryanto.dandan@gmail.com"
 status     = "Development"
 created    = "2026-11-24"
 __________________________________________
 */
 
-
-import { createHash } from "node:crypto";
-import { isAuthorized, jsonResponse, unauthorizedResponse } from "./auth.js";
-import { getSql } from "./db.js";
-import { ingestEnvelopeSchema, jobPayloadSchema, type JobPayload } from "./schema.js";
-
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
-const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
-
-type MetricRow = Record<string, unknown>;
-
-function int(value: unknown): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
-}
-
-type RejectedJob = { index: number; source: string | null; url: string | null; issues: string[] };
-
-function describeCandidate(candidate: unknown): { source: string | null; url: string | null } {
-  const record = candidate && typeof candidate === "object" ? (candidate as Record<string, unknown>) : {};
-  return {
-    source: typeof record.source === "string" ? record.source.slice(0, 100) : null,
-    url: typeof record.url === "string" ? record.url.slice(0, 300) : null,
-  };
-}
-
-function metricsResponse(row: MetricRow, replay = false, rejected: RejectedJob[] = []): Response {
-  return jsonResponse({
-    rejected_invalid: rejected.length,
-    rejected_samples: rejected.slice(0, 10),
-    run_id: row.run_id,
-    received: int(row.received_count),
-    inserted: int(row.inserted_count),
-    updated: int(row.updated_count),
-    skipped_duplicates: int(row.skipped_duplicates),
-    skipped_applied: int(row.skipped_applied),
-    deleted_expired: int(row.deleted_expired),
-    maintenance_deleted: int(row.maintenance_deleted_count),
-    observations_recorded: int(row.observations_recorded),
-    dead_letters_written: int(row.dead_letters_written),
-    failed_sources: int(row.failed_count),
-    idempotent_replay: replay,
-  });
-}
+import type { JobPayload, SourceMetric } from "../schema.js";
 
 /**
- * POST /ingest. The seven-day company+role test, URL reactivation, source observation,
- * retention purge, source circuit-breaker update, and audit row commit as one transaction.
- * A retried HTTP request with the same key and body returns the first committed result.
+ * Query transaksi utama ingestion (top-level CTE saja; tanpa nested data-modifying WITH
+ * agar selalu kompatibel dengan PostgreSQL SQLSTATE 0A000).
+ *
+ * Tahapan di dalam satu transaksi atomik:
+ * 1. `incoming` + `hashed` + `ranked`: unpack array UNNEST & hitung content_hash SHA-256.
+ * 2. `purged` + `expired_*`: bersihkan data lama (>7 hari untuk jobs yang belum dilamar,
+ *    dan retensi log/observasi/dead-letter/rate-limit).
+ * 3. `classified`: dedup 7 hari berdasarkan `company_norm + title_norm` & cek `applied_jobs`.
+ * 4. `upserted`: simpan lowongan baru atau reaktivasi URL yang sudah lewat masa retensi.
+ * 5. `identity_pairs` / `identity_candidates`: deteksi kandidat duplikat lintas-source.
+ * 6. `observations`, `audit`, `dead_letters`: catat histori observasi, audit run, dan error source.
  */
-export async function postIngest(request: Request): Promise<Response> {
-  if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
-  if (!isAuthorized(request)) return unauthorizedResponse();
-
-  const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (declaredLength > MAX_BODY_BYTES) {
-    return jsonResponse({ error: "Request body exceeds the 8 MiB limit" }, 413);
-  }
-  const idempotencyKey = request.headers.get("idempotency-key")?.trim() || "";
-  if (!IDEMPOTENCY_PATTERN.test(idempotencyKey)) {
-    return jsonResponse({ error: "A valid Idempotency-Key header is required" }, 400);
-  }
-
-  let rawBody: unknown;
-  try {
-    const bodyText = await request.text();
-    if (new TextEncoder().encode(bodyText).byteLength > MAX_BODY_BYTES) {
-      return jsonResponse({ error: "Request body exceeds the 8 MiB limit" }, 413);
-    }
-    rawBody = JSON.parse(bodyText);
-  } catch {
-    return jsonResponse({ error: "Request body must be valid JSON" }, 400);
-  }
-
-  const envelope = ingestEnvelopeSchema.safeParse(rawBody);
-  if (!envelope.success) {
-    return jsonResponse({
-      error: "Invalid ingestion payload",
-      issues: envelope.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
-    }, 400);
-  }
-
-  // Validate each job on its own: a single bad row must not discard the other valid rows in the batch.
-  const validJobs: JobPayload[] = [];
-  const rejected: RejectedJob[] = [];
-  envelope.data.jobs.forEach((candidate, index) => {
-    let result: ReturnType<typeof jobPayloadSchema.safeParse>;
-    try {
-      result = jobPayloadSchema.safeParse(candidate);
-    } catch (error) {
-      rejected.push({ index, ...describeCandidate(candidate), issues: [`validator error: ${String(error).slice(0, 120)}`] });
-      return;
-    }
-    if (result.success) {
-      validJobs.push(result.data);
-    } else {
-      rejected.push({
-        index,
-        ...describeCandidate(candidate),
-        issues: result.error.issues.slice(0, 5).map((issue) => `${issue.path.join(".")}: ${issue.message}`),
-      });
-    }
-  });
-  if (rejected.length > 0) {
-    console.warn("ingest rejected invalid jobs", { rejected: rejected.length, sample: rejected.slice(0, 3) });
-  }
-  const parsed = { data: { ...envelope.data, jobs: validJobs } };
-
-  const started = Date.now();
-  const { jobs, source_metrics: sourceMetrics, source_errors: sourceErrors } = parsed.data;
-  const requestHash = createHash("sha256").update(JSON.stringify(parsed.data), "utf8").digest("hex");
-
-  try {
-    const sql = getSql();
-    const previous = await sql.query(
-      `SELECT run_id,request_hash,received_count,inserted_count,updated_count,skipped_duplicates,
-              skipped_applied,deleted_expired,maintenance_deleted_count,dead_letters_written,
-              failed_count,observations_recorded
-       FROM ingestion_runs WHERE idempotency_key=$1 LIMIT 1`,
-      [idempotencyKey],
-    );
-    if (previous[0]) {
-      if (previous[0].request_hash !== requestHash) {
-        return jsonResponse({ error: "Idempotency-Key was already used with a different request body" }, 409);
-      }
-      return metricsResponse(previous[0], true, rejected);
-    }
-
-    const jobsByField = [
-      jobs.map((job) => job.id),
-      jobs.map((job) => job.title),
-      jobs.map((job) => job.company),
-      jobs.map((job) => job.title_norm),
-      jobs.map((job) => job.company_norm),
-      jobs.map((job) => job.url),
-      jobs.map((job) => job.apply_url ?? null),
-      jobs.map((job) => job.location),
-      jobs.map((job) => job.is_remote),
-      jobs.map((job) => job.salary_min),
-      jobs.map((job) => job.salary_max),
-      jobs.map((job) => job.salary_currency),
-      jobs.map((job) => job.salary_raw),
-      jobs.map((job) => JSON.stringify(job.tags)),
-      jobs.map((job) => job.description),
-      jobs.map((job) => job.match_score),
-      jobs.map((job) => job.source),
-      jobs.map((job) => JSON.stringify(job.raw_meta)),
-      jobs.map((job) => job.published_at),
-      jobs.map((job) => job.visa_sponsorship),
-      jobs.map((job) => job.employment_type),
-      jobs.map((job) => job.seniority),
-      jobs.map((job) => job.role_fingerprint ?? null),
-      jobs.map((job) => job.quality_score),
-      jobs.map((job) => JSON.stringify(job.quality_flags)),
-      jobs.map((job) => job.salary_period ?? null),
-      jobs.map((job) => job.salary_min_annualized ?? null),
-      jobs.map((job) => job.salary_max_annualized ?? null),
-      jobs.map((job) => job.remote_type),
-    ];
-
-    const ingestStatement = sql.query(
-      `WITH incoming AS (
+export const INGEST_MAIN_SQL = `WITH incoming AS (
          SELECT * FROM UNNEST(
            $1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],
            $8::text[],$9::boolean[],$10::integer[],$11::integer[],$12::varchar(8)[],$13::text[],
@@ -186,7 +40,7 @@ export async function postIngest(request: Request): Promise<Response> {
        ),
        hashed AS (
          SELECT incoming.*,
-           encode(digest(lower(regexp_replace(trim(company_norm || E'\\n' || title_norm || E'\\n' || description), '\\s+', ' ', 'g')), 'sha256'), 'hex') AS content_hash
+           encode(digest(lower(regexp_replace(trim(company_norm || E'\n' || title_norm || E'\n' || description), '\s+', ' ', 'g')), 'sha256'), 'hex') AS content_hash
          FROM incoming
        ),
        ranked AS (
@@ -412,23 +266,10 @@ export async function postIngest(request: Request): Promise<Response> {
          RETURNING id
        )
        SELECT audit.*,counts.observations_recorded
-       FROM audit CROSS JOIN counts`,
-      [
-        ...jobsByField,
-        parsed.data.run_trigger,
-        jobs.length,
-        sourceErrors.length,
-        JSON.stringify(sourceErrors),
-        Math.max(0, Date.now() - started),
-        idempotencyKey,
-        requestHash,
-        sourceErrors.map((item) => item.source),
-        sourceErrors.map((item) => item.error),
-      ],
-    );
+       FROM audit CROSS JOIN counts`;
 
-    const healthStatement = sql.query(
-      `INSERT INTO source_health (
+/** Query upsert kesehatan dan circuit breaker per source di tabel `source_health`. */
+export const SOURCE_HEALTH_SQL = `INSERT INTO source_health (
          source,consecutive_failures,last_attempt_at,last_success_at,last_failure_at,
          last_http_status,last_failure_class,circuit_cooldown_sec,last_error,items_last_success,last_latency_ms,circuit_open_until,
          last_etag,last_modified,last_next_cursor,last_pages_fetched,last_request_count,
@@ -471,26 +312,10 @@ export async function postIngest(request: Request): Promise<Response> {
              THEN GREATEST(COALESCE(source_health.circuit_open_until,NOW()), NOW() + (EXCLUDED.circuit_cooldown_sec * INTERVAL '1 second'))
            WHEN source_health.consecutive_failures+1 >= 3 THEN NOW()+INTERVAL '30 minutes'
            ELSE source_health.circuit_open_until END,
-         updated_at=NOW()`,
-      [
-        sourceMetrics.map((item) => item.source),
-        sourceMetrics.map((item) => item.status),
-        sourceMetrics.map((item) => item.item_count),
-        sourceMetrics.map((item) => item.latency_ms ?? null),
-        sourceMetrics.map((item) => item.error ?? null),
-        sourceMetrics.map((item) => item.http_status ?? null),
-        sourceMetrics.map((item) => item.etag ?? null),
-        sourceMetrics.map((item) => item.last_modified ?? null),
-        sourceMetrics.map((item) => item.next_cursor ?? null),
-        sourceMetrics.map((item) => item.pages_fetched ?? 0),
-        sourceMetrics.map((item) => item.request_count ?? 0),
-        sourceMetrics.map((item) => item.failure_class ?? null),
-        sourceMetrics.map((item) => item.circuit_cooldown_sec ?? 0),
-      ],
-    );
+         updated_at=NOW()`;
 
-    const qualityStatement = sql.query(
-      `WITH incoming_metrics AS (
+/** Query pencatatan kualitas data & deteksi schema drift per source di `source_quality_runs`. */
+export const SOURCE_QUALITY_SQL = `WITH incoming_metrics AS (
          SELECT metric.*
          FROM UNNEST($2::text[],$3::integer[],$4::integer[],$5::integer[],$6::numeric[],$7::text[],$8::char(64)[])
            AS metric(source,quality_assessed_count,quality_valid_count,quality_rejected_count,quality_avg_score,quality_issue_counts,schema_signature)
@@ -526,28 +351,88 @@ export async function postIngest(request: Request): Promise<Response> {
          last_schema_signature=inserted.schema_signature,
          schema_drift_state=inserted.drift_state,
          updated_at=NOW()
-       FROM inserted WHERE health.source=inserted.source`,
-      [idempotencyKey,
-        sourceMetrics.map((item) => item.source),
-        sourceMetrics.map((item) => item.quality_assessed_count ?? 0),
-        sourceMetrics.map((item) => item.quality_valid_count ?? 0),
-        sourceMetrics.map((item) => item.quality_rejected_count ?? 0),
-        sourceMetrics.map((item) => item.quality_avg_score ?? null),
-        sourceMetrics.map((item) => JSON.stringify(item.quality_issue_counts ?? {})),
-        sourceMetrics.map((item) => item.schema_signature ?? null),
-      ],
-    );
+       FROM inserted WHERE health.source=inserted.source`;
 
-    const [ingestRows] = await sql.transaction([ingestStatement, healthStatement, qualityStatement], { isolationLevel: "Serializable" });
-    const result = ingestRows[0] as MetricRow | undefined;
-    if (!result) return jsonResponse({ error: "Ingestion transaction returned no audit result" }, 500);
-    return metricsResponse(result, false, rejected);
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error
-      ? String((error as { code: unknown }).code)
-      : "unknown";
-    console.error("ingest transaction failed", { code, idempotency_key_prefix: idempotencyKey.slice(0, 8) });
-    const retryable = ["40001", "40P01"].includes(code) || code.startsWith("08") || code.startsWith("57");
-    return jsonResponse({ error: "Ingestion transaction failed", sqlstate: code, retryable }, 500);
-  }
+/**
+ * Mentransposisi array `JobPayload` menjadi 29 array paralel untuk parameter `UNNEST` PostgreSQL.
+ *
+ * @param jobs Daftar lowongan yang sudah lolos validasi.
+ * @returns Tuple parameter siap dikirim ke `INGEST_MAIN_SQL`.
+ */
+export function buildJobsByField(jobs: JobPayload[]): unknown[][] {
+  return [
+    jobs.map((job) => job.id),
+    jobs.map((job) => job.title),
+    jobs.map((job) => job.company),
+    jobs.map((job) => job.title_norm),
+    jobs.map((job) => job.company_norm),
+    jobs.map((job) => job.url),
+    jobs.map((job) => job.apply_url ?? null),
+    jobs.map((job) => job.location),
+    jobs.map((job) => job.is_remote),
+    jobs.map((job) => job.salary_min),
+    jobs.map((job) => job.salary_max),
+    jobs.map((job) => job.salary_currency),
+    jobs.map((job) => job.salary_raw),
+    jobs.map((job) => JSON.stringify(job.tags)),
+    jobs.map((job) => job.description),
+    jobs.map((job) => job.match_score),
+    jobs.map((job) => job.source),
+    jobs.map((job) => JSON.stringify(job.raw_meta)),
+    jobs.map((job) => job.published_at),
+    jobs.map((job) => job.visa_sponsorship),
+    jobs.map((job) => job.employment_type),
+    jobs.map((job) => job.seniority),
+    jobs.map((job) => job.role_fingerprint ?? null),
+    jobs.map((job) => job.quality_score),
+    jobs.map((job) => JSON.stringify(job.quality_flags)),
+    jobs.map((job) => job.salary_period ?? null),
+    jobs.map((job) => job.salary_min_annualized ?? null),
+    jobs.map((job) => job.salary_max_annualized ?? null),
+    jobs.map((job) => job.remote_type),
+  ];
+}
+
+/**
+ * Menyusun parameter array paralel untuk query `SOURCE_HEALTH_SQL`.
+ *
+ * @param sourceMetrics Metrik hasil fetch per source.
+ * @returns Parameter array siap dikirim ke `sql.query`.
+ */
+export function buildSourceHealthParams(sourceMetrics: SourceMetric[]): unknown[][] {
+  return [
+    sourceMetrics.map((item) => item.source),
+    sourceMetrics.map((item) => item.status),
+    sourceMetrics.map((item) => item.item_count),
+    sourceMetrics.map((item) => item.latency_ms ?? null),
+    sourceMetrics.map((item) => item.error ?? null),
+    sourceMetrics.map((item) => item.http_status ?? null),
+    sourceMetrics.map((item) => item.etag ?? null),
+    sourceMetrics.map((item) => item.last_modified ?? null),
+    sourceMetrics.map((item) => item.next_cursor ?? null),
+    sourceMetrics.map((item) => item.pages_fetched ?? 0),
+    sourceMetrics.map((item) => item.request_count ?? 0),
+    sourceMetrics.map((item) => item.failure_class ?? null),
+    sourceMetrics.map((item) => item.circuit_cooldown_sec ?? 0),
+  ];
+}
+
+/**
+ * Menyusun parameter array paralel untuk query `SOURCE_QUALITY_SQL`.
+ *
+ * @param idempotencyKey Kunci idempoten run saat ini untuk lookup `run_id`.
+ * @param sourceMetrics Metrik kualitas dan schema signature per source.
+ * @returns Parameter array siap dikirim ke `sql.query`.
+ */
+export function buildSourceQualityParams(idempotencyKey: string, sourceMetrics: SourceMetric[]): unknown[] {
+  return [
+    idempotencyKey,
+    sourceMetrics.map((item) => item.source),
+    sourceMetrics.map((item) => item.quality_assessed_count ?? 0),
+    sourceMetrics.map((item) => item.quality_valid_count ?? 0),
+    sourceMetrics.map((item) => item.quality_rejected_count ?? 0),
+    sourceMetrics.map((item) => item.quality_avg_score ?? null),
+    sourceMetrics.map((item) => JSON.stringify(item.quality_issue_counts ?? {})),
+    sourceMetrics.map((item) => item.schema_signature ?? null),
+  ];
 }

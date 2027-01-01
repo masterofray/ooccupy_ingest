@@ -581,7 +581,8 @@ def _resolve_ollama_endpoint() -> tuple[str, str, str | None]:
         or DEFAULT_OLLAMA_MODEL
     )
     api_key = (
-        os.getenv("OLLAMA_API_KEY", "").strip()
+        os.getenv("VLLM_GATEWAY_TOKEN", "").strip()
+        or os.getenv("OLLAMA_API_KEY", "").strip()
         or os.getenv("COLAB_API_KEY", "").strip()
         or os.getenv("KAGGLE_API_KEY", "").strip()
         or None

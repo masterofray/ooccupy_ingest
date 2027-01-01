@@ -12,8 +12,8 @@ __________________________________________
 
 
 import { jsonResponse } from "./auth.js";
-import { handleAssistant } from "./assistant.js";
-import { postIngest } from "./ingest.js";
+import { handleAssistant } from "./assistant/index.js";
+import { postIngest } from "./ingest/index.js";
 import { getAppliedKeys, getRecentKeys, getSourceHealth, getSourceQuality } from "./recent-keys.js";
 
 const ALLOWED_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";

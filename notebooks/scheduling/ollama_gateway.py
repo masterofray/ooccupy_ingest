@@ -31,7 +31,7 @@ def make_server(
 ) -> ThreadingHTTPServer:
     """Build a server; injectable bind/upstream values keep tests local-only."""
     if len(token.strip()) < 24:
-        raise ValueError("OLLAMA_GATEWAY_TOKEN must be at least 24 characters.")
+        raise ValueError("VLLM_GATEWAY_TOKEN must be at least 24 characters.")
 
     class GatewayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -130,7 +130,7 @@ def make_server(
 
 
 def main() -> int:
-    token = os.getenv("OLLAMA_GATEWAY_TOKEN", "").strip()
+    token = os.getenv("VLLM_GATEWAY_TOKEN", "").strip()
     host = os.getenv("OLLAMA_GATEWAY_HOST", "0.0.0.0").strip()
     port = int(os.getenv("OLLAMA_GATEWAY_PORT", "11435"))
     max_body = int(os.getenv("OLLAMA_GATEWAY_MAX_BODY_BYTES", str(10 * 1024 * 1024)))
