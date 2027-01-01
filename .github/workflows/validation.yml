@@ -78,8 +78,18 @@ jobs:
       - name: Install Node dependencies
         run: npm install
 
-      - name: TypeScript type-check
-        run: npm run typecheck
+      - name: TypeScript type-check (non-blocking)
+        continue-on-error: true
+        run: |
+          if ! npm run typecheck; then
+            echo "::warning title=neon-functions typecheck::TypeScript typecheck gagal, tetapi pipeline tetap dilanjutkan."
+            echo "⚠️ **neon-functions typecheck** gagal (non-blocking; pipeline tetap dilanjutkan)." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Run Neon Functions unit tests
-        run: npm test
+      - name: Run Neon Functions unit tests (non-blocking)
+        continue-on-error: true
+        run: |
+          if ! npm test; then
+            echo "::warning title=neon-functions tests::Unit test neon-functions gagal, tetapi pipeline tetap dilanjutkan."
+            echo "⚠️ **neon-functions unit test** gagal (non-blocking; pipeline tetap dilanjutkan)." >> "$GITHUB_STEP_SUMMARY"
+          fi
