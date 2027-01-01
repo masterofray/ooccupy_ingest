@@ -2,8 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { aiAvailable, parseJsonCompletion } from "../src/ai.js";
-import { assessJob, type CandidateProfile, type JobForMatch } from "../src/assistant-matching.js";
+import { aiAvailable, parseJsonCompletion } from "../src/ai/index.js";
+import { assessJob, type CandidateProfile, type JobForMatch } from "../src/assistant-matching/index.js";
 import { autofillSchema, profileSchema } from "../src/assistant-schema.js";
 import { compareJobsSchema, interviewCreateSchema } from "../src/assistant-workflow-schema.js";
 import { isAuthorized, isAuthorizedFor, jsonResponse, unauthorizedResponse } from "../src/auth.js";
