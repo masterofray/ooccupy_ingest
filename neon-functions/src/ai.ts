@@ -35,8 +35,8 @@ const DEFAULT_MODELS: Record<AiProviderName, string> = {
   gemini: "gemini-3.5-flash-lite",
   grok: "grok-3-mini",
   cloudflare: "@cf/meta/llama-3.1-8b-instruct",
-  colab: "qwen2.5:3b-instruct",
-  kaggle: "qwen2.5:3b-instruct",
+  colab: "Qwen/Qwen3-8B-AWQ",
+  kaggle: "Qwen/Qwen3-14B-AWQ",
 };
 
 function normalizeOpenAiEndpoint(rawUrl: string): string {
@@ -68,15 +68,17 @@ function providersFromEnv(): ProviderConfig[] {
       model: process.env.CLOUDFLARE_MODEL || DEFAULT_MODELS.cloudflare,
       endpoint: `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run`, kind: "cloudflare",
     } : null,
-    colab: process.env.COLAB_API_URL ? {
-      name: "colab", key: process.env.COLAB_API_KEY || "",
-      model: process.env.COLAB_MODEL || DEFAULT_MODELS.colab,
-      endpoint: normalizeOpenAiEndpoint(process.env.COLAB_API_URL), kind: "openai",
+    colab: (process.env.COLAB_API_URL || process.env.OLLAMA_BASE_URL) ? {
+      name: "colab",
+      key: (process.env.VLLM_GATEWAY_TOKEN || process.env.OLLAMA_API_KEY || process.env.COLAB_API_KEY || "").trim(),
+      model: process.env.COLAB_MODEL || process.env.OLLAMA_MODEL || DEFAULT_MODELS.colab,
+      endpoint: normalizeOpenAiEndpoint(process.env.COLAB_API_URL || process.env.OLLAMA_BASE_URL || ""), kind: "openai",
     } : null,
-    kaggle: process.env.KAGGLE_API_URL ? {
-      name: "kaggle", key: process.env.KAGGLE_API_KEY || "",
-      model: process.env.KAGGLE_MODEL || DEFAULT_MODELS.kaggle,
-      endpoint: normalizeOpenAiEndpoint(process.env.KAGGLE_API_URL), kind: "openai",
+    kaggle: (process.env.KAGGLE_API_URL || process.env.OLLAMA_BASE_URL) ? {
+      name: "kaggle",
+      key: (process.env.VLLM_GATEWAY_TOKEN || process.env.OLLAMA_API_KEY || process.env.KAGGLE_API_KEY || "").trim(),
+      model: process.env.KAGGLE_MODEL || process.env.OLLAMA_MODEL || DEFAULT_MODELS.kaggle,
+      endpoint: normalizeOpenAiEndpoint(process.env.KAGGLE_API_URL || process.env.OLLAMA_BASE_URL || ""), kind: "openai",
     } : null,
   };
   const requested = (process.env.AI_PROVIDER_ORDER || "openrouter,gemini,grok,cloudflare,colab,kaggle")
