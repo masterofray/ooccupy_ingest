@@ -12,7 +12,7 @@ __________________________________________
 
 
 import { jsonResponse } from "./auth.js";
-import { handleAssistant } from "./assistant.js";
+import { handleAssistant } from "./assistant/index.js";
 import { postIngest } from "./ingest.js";
 import { getAppliedKeys, getRecentKeys, getSourceHealth, getSourceQuality } from "./recent-keys.js";
 
